@@ -17,6 +17,11 @@ struct DBUpdateResult {
 
 class AppNetwork {
 public:
+    // Also used by Settings -> Connections -> Test (connection_test.cpp).
+    // K2 FW 1.1.5.5+: per-model DB lives under /downloads/defData/material/.
+    // Builds http://{ip}/downloads/defData/material/{model}_material_database.json
+    // (or .../material_database.json when model is empty).
+    static String buildDBURL(const String& printer_ip, const String& printer_model);
     AppNetwork();
     void init();
     void process();
@@ -52,10 +57,6 @@ private:
     // P1.10: Validate expected schema structure
     static bool validateDBSchema(JsonDocument& doc, uint16_t& profileCount);
 
-    // K2 FW 1.1.5.5+: per-model DB lives under /downloads/defData/material/.
-    // Builds http://{ip}/downloads/defData/material/{model}_material_database.json
-    // (or .../material_database.json when model is empty).
-    static String buildDBURL(const String& printer_ip, const String& printer_model);
 };
 
 extern AppNetwork network;

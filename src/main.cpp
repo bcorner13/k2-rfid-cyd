@@ -5,6 +5,7 @@
  * Boot sequence: serial, LVGL display (splash), optional WiFi/RFID status,
  * LittleFS + FilamentDB load, then UIManager and main loop (lv_timer_handler).
  */
+#include <connection_test.h>
 #include <Arduino.h>
 #include <esp_task_wdt.h>
 #include <ui/screens/screen_filament_select.h>
@@ -134,6 +135,7 @@ void setup() {
     Serial.printf("Mem[spoolman]:   heap=%u  psram=%u\n", ESP.getFreeHeap(), ESP.getFreePsram());
     sdStorage.begin();      // no card or a bad card only turns offline mode off
     spoolmanSync.init();
+    connTest.init();
     Serial.printf("Mem[sync]:       heap=%u  psram=%u\n", ESP.getFreeHeap(), ESP.getFreePsram());
     inventory.init();
     Serial.printf("Mem[inventory]:  heap=%u  psram=%u\n", ESP.getFreeHeap(), ESP.getFreePsram());

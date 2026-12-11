@@ -37,7 +37,7 @@ void ConfigManager::load() {
     data.beep_enabled = doc["beep"] | true;
     data.write_empty_only = doc["write_empty"] | true;
     data.clone_serial = doc["clone_serial"] | false;
-    data.printer_ip = doc["printer_ip"] | "192.168.1.100";
+    data.printer_ip = doc["printer_ip"] | "";   // set on Settings -> Connections; empty = not set
     data.spoolman_url = doc["spoolman_url"] | "http://spoolman.lan:7912";
 
     // P1.10: DB update metadata

@@ -43,7 +43,8 @@ public:
     static void event_handler(lv_event_t* e);
 
     void showMainScreen();
-    void showSettingsScreen();
+    void showSettingsScreen(const char* note = nullptr);   // note: one line under Connections
+    void refreshConnections();
     void showFilamentLibrary();
     void showAboutScreen();
     void showInventoryScreen();

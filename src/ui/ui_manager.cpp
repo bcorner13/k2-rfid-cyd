@@ -1,3 +1,5 @@
+#include <ui/screens/screen_address_edit.h>
+#include <config_manager.h>
 #include <select_status.h>
 #include <color_names.h>
 #include <esp_task_wdt.h>
@@ -184,6 +186,8 @@ void UIManager::init() {
     lv_obj_add_event_cb(screenSettings.btnResetWifi, event_handler, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(screenSettings.btnRestart, event_handler, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(screenSettings.btnRfidRaw, event_handler, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(screenSettings.btnEditSpoolman, event_handler, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(screenSettings.btnEditPrinter, event_handler, LV_EVENT_CLICKED, NULL);
 
     lv_obj_add_event_cb(screenAbout.btnBack, event_handler, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(screenRfidRaw.btnBack, event_handler, LV_EVENT_CLICKED, NULL);
@@ -280,6 +284,8 @@ void UIManager::event_handler(lv_event_t* e) {
         if (obj == ui.screenSettings.btnBack) { ui.showMainScreen(); return; }
         if (obj == ui.screenSettings.btnAbout) { ui.showAboutScreen(); return; }
         if (obj == ui.screenSettings.btnRfidRaw) { ui.showRfidRawScreen(); return; }
+        if (obj == ui.screenSettings.btnEditSpoolman) { screenAddressEdit.open(true); return; }
+        if (obj == ui.screenSettings.btnEditPrinter) { screenAddressEdit.open(false); return; }
         if (obj == ui.screenAbout.btnBack) { ui.showSettingsScreen(); return; }
         if (obj == ui.screenRfidRaw.btnBack) { ui.showSettingsScreen(); return; }
         if (obj == ui.screenInventory.btnBack) { ui.showMainScreen(); return; }
@@ -369,6 +375,9 @@ void UIManager::event_handler(lv_event_t* e) {
         }
         else if (obj == ui.screenMain.colorBlock) {
             ui.showColorPicker();
+        }
+        else if (obj == ui.screenSettings.btnUpdateDB && config.data.printer_ip.isEmpty()) {
+            ui.screenSettings.setConnectionsNote("Set the printer address first (Printer - Edit)", 0xC62828);
         }
         else if (obj == ui.screenSettings.btnUpdateDB) {
             sysState.handleEvent(SystemEvent::DB_UPDATE_REQUEST);
@@ -474,9 +483,23 @@ void UIManager::showMainScreen() {
     updateButtonStates();  // P1.9: sync button states on screen transition
 }
 
-void UIManager::showSettingsScreen() {
+void UIManager::showSettingsScreen(const char* note) {
+    refreshConnections();
+    if (note) screenSettings.setConnectionsNote(note, strstr(note, "failed") ? 0xC62828 : 0x606060);
     screenSettings.show();
     updateButtonStates();  // P1.9
+}
+
+void UIManager::refreshConnections() {
+    char status[64];
+    syncStatusText(status, sizeof(status));
+    uint32_t dot = 0;
+    switch (spoolmanSync.state()) {
+        case SyncState::Online:  dot = 0x2E7D32; break;
+        case SyncState::Offline: dot = 0xC62828; break;
+        default: break;
+    }
+    screenSettings.refreshConnections(config.data.spoolman_url.c_str(), status, dot, config.data.printer_ip.c_str());
 }
 
 void UIManager::showAboutScreen() {
@@ -603,6 +626,10 @@ void UIManager::spoolmanOnTagRead(const String& uid) {
 }
 
 void UIManager::spoolmanTick() {
+    if (lv_screen_active() == screenSettings.screen) {   // keep Live/Offline and the dot current
+        static uint32_t lastConnMs = 0;
+        if (millis() - lastConnMs > 2000) { refreshConnections(); lastConnMs = millis(); }
+    }
     if (lv_screen_active() == screenInventory.screen) {
         static uint32_t lastStatusMs = 0;
         if (inventoryRefreshPending || inventoryShownCounter != spoolmanSync.changeCounter()) {
