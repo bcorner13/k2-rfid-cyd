@@ -10,7 +10,7 @@
 #include <cstring>
 #include <ArduinoJson.h>
 
-enum class AddrError { Ok, Empty, Https, TooLong };
+enum class AddrError { Ok, Empty, Https, TooLong, BadChars };
 enum class TestOutcome { Ok, Unreachable, WrongServer };
 
 namespace address_text_detail {
@@ -37,6 +37,36 @@ inline Parsed parse(const char* in) {
     while (p.len > 0 && p.s[p.len - 1] == '/') --p.len;
     return p;
 }
+/// host[:port]: letters, digits, '.', '-'; port 1-5 digits. Anything else (spaces, '?', '<', ...) is refused:
+/// encoding it would only produce a different, still-wrong name.
+inline bool validHostPort(const char* s, size_t len) {
+    size_t i = 0;
+    for (; i < len && s[i] != ':'; i++) {
+        const char c = s[i];
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-') return false;
+    }
+    if (i == 0) return false;
+    if (i == len) return true;
+    const size_t digits = len - i - 1;
+    if (digits == 0 || digits > 5) return false;
+    for (size_t j = i + 1; j < len; j++)
+        if (!std::isdigit(static_cast<unsigned char>(s[j]))) return false;
+    return true;
+}
+/// Percent-encode a path: unreserved characters and '/' stay, the rest become %XX.
+inline bool encodePath(const char* s, size_t len, char* out, size_t n) {
+    static const char kHexDigits[] = "0123456789ABCDEF";
+    size_t o = 0;
+    for (size_t i = 0; i < len; i++) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        const bool keep = std::isalnum(c) || c == '-' || c == '.' || c == '_' || c == '~' || c == '/';
+        if (o + (keep ? 1 : 3) >= n) return false;
+        if (keep) out[o++] = static_cast<char>(c);
+        else { out[o++] = '%'; out[o++] = kHexDigits[c >> 4]; out[o++] = kHexDigits[c & 15]; }
+    }
+    out[o] = '\0';
+    return true;
+}
 }  // namespace address_text_detail
 
 /// "spoolman.lan" -> "http://spoolman.lan:7912". The scheme is always written lower-case (HTTPClient
@@ -51,10 +81,13 @@ inline AddrError tidySpoolmanUrl(const char* in, char* out, size_t n) {
     if (p.len == 0) return AddrError::Empty;
     size_t hostEnd = 0;                               // host[:port] ends at the first '/'
     while (hostEnd < p.len && p.s[hostEnd] != '/') ++hostEnd;
+    if (!validHostPort(p.s, hostEnd)) return AddrError::BadChars;
     bool hasPort = false;
     for (size_t i = 0; i < hostEnd; i++) hasPort |= p.s[i] == ':';
-    const int w = std::snprintf(out, n, "http://%.*s%s%.*s", static_cast<int>(hostEnd), p.s,
-                                hasPort ? "" : ":7912", static_cast<int>(p.len - hostEnd), p.s + hostEnd);
+    char path[96];
+    if (!encodePath(p.s + hostEnd, p.len - hostEnd, path, sizeof(path))) return AddrError::TooLong;
+    const int w = std::snprintf(out, n, "http://%.*s%s%s", static_cast<int>(hostEnd), p.s,
+                                hasPort ? "" : ":7912", path);
     if (w < 0 || static_cast<size_t>(w) >= n) return AddrError::TooLong;
     return AddrError::Ok;
 }
@@ -66,6 +99,7 @@ inline AddrError tidyPrinterHost(const char* in, char* out, size_t n) {
     size_t end = 0;
     while (end < p.len && p.s[end] != '/') ++end;
     if (end == 0) return AddrError::Empty;
+    if (!validHostPort(p.s, end)) return AddrError::BadChars;
     const int w = std::snprintf(out, n, "%.*s", static_cast<int>(end), p.s);
     if (w < 0 || static_cast<size_t>(w) >= n) return AddrError::TooLong;
     return AddrError::Ok;

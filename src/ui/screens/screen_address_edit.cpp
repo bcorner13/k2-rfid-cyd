@@ -26,6 +26,7 @@ const char* addrErrorText(AddrError e) {
         case AddrError::Https:   return "https isn't supported - use http://";
         case AddrError::TooLong: return "That address is too long";
         case AddrError::Empty:   return "Type an address first";
+        case AddrError::BadChars: return "Use only letters, numbers, dots and dashes (plus :port)";
         default:                 return "";
     }
 }

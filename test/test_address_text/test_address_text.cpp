@@ -31,6 +31,15 @@ void test_spoolman_too_long() {
     TEST_ASSERT_EQUAL_INT((int)AddrError::TooLong, (int)tidySpoolmanUrl("spoolman.lan", tiny, sizeof(tiny)));
 }
 
+// Only letters, digits, dots, dashes and a numeric :port in the host; anything else is refused.
+void test_spoolman_space_refused()   { spool("spoolman .lan", AddrError::BadChars, nullptr); }
+void test_spoolman_symbols_refused() { spool("spool<man>.lan", AddrError::BadChars, nullptr); }
+void test_spoolman_bad_port_refused(){ spool("spoolman.lan:79x2", AddrError::BadChars, nullptr); }
+void test_spoolman_empty_port()      { spool("spoolman.lan:", AddrError::BadChars, nullptr); }
+void test_printer_space_refused()    { printer("k2 plus.lan", AddrError::BadChars, nullptr); }
+void test_printer_query_refused()    { printer("k2.lan?x=1", AddrError::BadChars, nullptr); }
+// A path after the host is percent-encoded.
+void test_spoolman_path_encoded()    { spool("host:7912/my path", AddrError::Ok, "http://host:7912/my%20path"); }
 void test_printer_strips_scheme()   { printer("http://k2plus01.lan/", AddrError::Ok, "k2plus01.lan"); }
 void test_printer_keeps_port()      { printer(" 10.0.0.5:4408/x ", AddrError::Ok, "10.0.0.5:4408"); }
 void test_printer_blank()           { printer("", AddrError::Empty, nullptr); }
@@ -80,6 +89,13 @@ int main(int, char**) {
     RUN_TEST(test_spoolman_https_refused);
     RUN_TEST(test_spoolman_blank);
     RUN_TEST(test_spoolman_too_long);
+    RUN_TEST(test_spoolman_space_refused);
+    RUN_TEST(test_spoolman_symbols_refused);
+    RUN_TEST(test_spoolman_bad_port_refused);
+    RUN_TEST(test_spoolman_empty_port);
+    RUN_TEST(test_printer_space_refused);
+    RUN_TEST(test_printer_query_refused);
+    RUN_TEST(test_spoolman_path_encoded);
     RUN_TEST(test_printer_strips_scheme);
     RUN_TEST(test_printer_keeps_port);
     RUN_TEST(test_printer_blank);
