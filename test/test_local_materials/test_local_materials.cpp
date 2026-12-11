@@ -16,7 +16,15 @@ static const char* HATCHBOX = R"({"result":{"list":[
            "colors":["#B87333"],"mixColorInfoList":[{"colorEn":"Copper","hexValue":"#B87333"}]},"kvParam":{}}
 ]}})";
 
+// The Generic ids the bundled local entries point at (PETG, PLA, PLA-Silk).
+static const char* MAIN_DB_GENERICS = R"({"result":{"list":[
+  {"base":{"id":"00003","brand":"Generic","name":"Generic PETG","meterialType":"PETG"}},
+  {"base":{"id":"00001","brand":"Generic","name":"Generic PLA","meterialType":"PLA"}},
+  {"base":{"id":"00002","brand":"Generic","name":"Generic PLA-Silk","meterialType":"PLA"}}
+]}})";
+
 static void loadMain(JsonDocument& db) { deserializeJson(db, MAIN_DB); }
+static void loadGenerics(JsonDocument& db) { deserializeJson(db, MAIN_DB_GENERICS); }
 static JsonArray list(JsonDocument& db) { return db["result"]["list"].as<JsonArray>(); }
 
 void test_tag_id_prefers_tagId() { TEST_ASSERT_EQUAL_STRING("00003", tagMaterialId("HB001", "00003").c_str()); }
@@ -72,10 +80,11 @@ void test_malformed_local_returns_false() {
 }
 
 void test_bundled_hatchbox_entry() {
-    JsonDocument db; loadMain(db); LocalMergeStats st;
+    JsonDocument db; loadGenerics(db); LocalMergeStats st;
     TEST_ASSERT_TRUE(appendLocalMaterials(db, BUNDLED_LOCAL_MATERIALS, st));
-    TEST_ASSERT_EQUAL(1u, st.added);
-    JsonObject b = list(db)[1]["base"];
+    TEST_ASSERT_EQUAL(5u, st.added);
+    TEST_ASSERT_EQUAL(0u, st.skippedBadTagId);
+    JsonObject b = list(db)[3]["base"];
     TEST_ASSERT_EQUAL_STRING("HB001", b["id"]);
     TEST_ASSERT_EQUAL_STRING("Hatchbox", b["brand"]);
     TEST_ASSERT_EQUAL_STRING("PETG Standard", b["name"]);
@@ -83,11 +92,37 @@ void test_bundled_hatchbox_entry() {
     TEST_ASSERT_EQUAL_STRING("00003", b["tagId"]);
     TEST_ASSERT_EQUAL_STRING("#B87333", b["colors"][0]);
     TEST_ASSERT_EQUAL_STRING("Copper", b["mixColorInfoList"][0]["colorEn"]);
-    JsonObject kv = list(db)[1]["kvParam"];   // Hatchbox spec 230-260 °C; bed from the Creality Print preset
+    JsonObject kv = list(db)[3]["kvParam"];   // Hatchbox spec 230-260 °C; bed from the Creality Print preset
     TEST_ASSERT_EQUAL_STRING("230", kv["nozzle_temperature_range_low"]);
     TEST_ASSERT_EQUAL_STRING("260", kv["nozzle_temperature_range_high"]);
     TEST_ASSERT_EQUAL_STRING("250", kv["nozzle_temperature"]);
     TEST_ASSERT_EQUAL_STRING("70", kv["hot_plate_temp"]);
+}
+
+// SUNLU and GEEETECH, from Bradley's Creality Print presets (2026-12-11). Silk -> Generic PLA-Silk, else PLA.
+static void expectLocal(JsonArray l, size_t i, const char* id, const char* brand, const char* name,
+                        const char* tagId, const char* noz, const char* bed) {
+    JsonObject b = l[i]["base"];
+    JsonObject kv = l[i]["kvParam"];
+    TEST_ASSERT_EQUAL_STRING(id, b["id"]);
+    TEST_ASSERT_EQUAL_STRING(brand, b["brand"]);
+    TEST_ASSERT_EQUAL_STRING(name, b["name"]);
+    TEST_ASSERT_EQUAL_STRING("PLA", b["meterialType"]);
+    TEST_ASSERT_EQUAL_STRING(tagId, b["tagId"]);
+    TEST_ASSERT_EQUAL_STRING("190", kv["nozzle_temperature_range_low"]);
+    TEST_ASSERT_EQUAL_STRING("240", kv["nozzle_temperature_range_high"]);
+    TEST_ASSERT_EQUAL_STRING(noz, kv["nozzle_temperature"]);
+    TEST_ASSERT_EQUAL_STRING(bed, kv["hot_plate_temp"]);
+}
+
+void test_bundled_sunlu_geeetech_entries() {
+    JsonDocument db; loadGenerics(db); LocalMergeStats st;
+    TEST_ASSERT_TRUE(appendLocalMaterials(db, BUNDLED_LOCAL_MATERIALS, st));
+    JsonArray l = list(db);
+    expectLocal(l, 4, "SL001", "SUNLU", "PLA Birch Wood", "00001", "215", "50");
+    expectLocal(l, 5, "SL002", "SUNLU", "PLA+ 2.0", "00001", "215", "50");
+    expectLocal(l, 6, "SL003", "SUNLU", "Silk PLA+", "00002", "225", "50");
+    expectLocal(l, 7, "GT001", "GEEETECH", "Silk PLA", "00002", "215", "55");
 }
 
 int main(int, char**) {
@@ -102,5 +137,6 @@ int main(int, char**) {
     RUN_TEST(test_tagId_pointing_at_local_entry_skipped);
     RUN_TEST(test_malformed_local_returns_false);
     RUN_TEST(test_bundled_hatchbox_entry);
+    RUN_TEST(test_bundled_sunlu_geeetech_entries);
     return UNITY_END();
 }

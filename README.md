@@ -4,6 +4,8 @@ Standalone RFID programmer for Creality K2 Plus CFS (Creality Filament System).
 
 **Printers:** K2 Plus (tested). K2 Pro, K2 and K2 SE use the same CFS and tag format but are untested. *Update Database* finds the right material database for each model on its own (K2 Plus `F008`, K2 Pro `F012`, K2 `F021`, K2 SE `F016`).
 
+**Filament brands:** Creality's database covers Creality, Generic, eSUN and Polymaker. Hatchbox, SUNLU and GEEETECH are built in as extra brands; to add your own, see [`docs/adding-filaments.md`](docs/adding-filaments.md).
+
 ## 🚀 Status: Milestone 1 Complete (2026-03-20)
 All 9 hardware-observed bugs fixed on the **Makerfabs MaTouch ESP32-S3 4.3" V3.1**. RFID reads real Creality spools reliably, audio feedback is active, splash screen shows live WiFi status, and the UI has no lockout paths.
 
