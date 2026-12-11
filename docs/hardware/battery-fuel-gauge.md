@@ -11,14 +11,15 @@ The MaTouch V3.1 charges the 1S 3.7 V LiPo on-board but exposes no state of char
 | Part | Role |
 |---|---|
 | **Adafruit MAX17048 breakout (#5580)** | Fuel gauge: 2× JST-PH battery pass-through, 2× STEMMA QT (JST SH 4-pin), pins VIN/GND/SCL/SDA/INT/QSTRT. Buy the genuine part: a Newfame clone never answered on I2C and was returned (2026-11-28). |
-| **4-pin JST PH to JST SH cable** (Adafruit: "STEMMA to STEMMA QT") | I2C between the PN532 and the gauge: PH end at the PN532, SH end in the gauge's STEMMA QT socket. |
+| **4-pin JST PH to JST SH cable** (Adafruit: "STEMMA to STEMMA QT") | I2C PN532 → gauge: PH end at the PN532, SH end in one of the gauge's STEMMA QT sockets. |
+| **SparkFun Qwiic ↔ Grove adapter, 100 mm** | I2C gauge → MaTouch: Qwiic end in the gauge's other STEMMA QT socket, Grove end in the Mabee I2C port. |
 | **JST-PH 2.0 2-pin plug leads ×2** (or a plug-to-plug cable), plus the power switch | Gauge BAT B → MaTouch battery socket. **Not ordered with the first batch.** The battery's own plug is PH 2.0 (clicks into the gauge, 2026-11-27). |
 
 On arrival, check the chip marking reads **17048**, not 17043. The 17043 has no CRATE register, so it can't report a charge rate.
 
 ## Wiring
 
-I2C: PN532 ↔ gauge uses the JST PH → JST SH cable above (2026-12-11). The first build (2026-11-27) used the hand-made Y harness drawn below instead; a SparkFun Qwiic ↔ Grove cable and Qwiic → Dupont leads were bought for it and never used, so they are no longer listed. The MaTouch has 1 Mabee I2C + 1 Mabee GPIO port (Makerfabs spec), so the second socket is GPIO and can't take the gauge.
+I2C is a straight chain through the gauge, which passes the bus between its two STEMMA QT sockets (2026-12-11): **PN532 → gauge → MaTouch**. No splicing. The first build (2026-11-27) used a hand-made Y harness; it is no longer needed. The MaTouch has 1 Mabee I2C + 1 Mabee GPIO port (Makerfabs spec), so the second socket is GPIO and can't take the gauge.
 
 ```
 Battery ──PH 2.0──▶ gauge BAT A
@@ -26,10 +27,8 @@ gauge BAT B ─PH pigtail─ red ─[SPST switch, both wires in series]─ red �
                          black ──────────────────────────────────── black
                          ▲ STILL MISSING: 2× JST-PH 2.0 2-pin pigtails
 
-Y harness:  Grove ──▶ MaTouch I2C socket
-            Grove ──▶ PN532
-            Qwiic ──▶ gauge (either Qwiic socket)
-            splice: black↔black, red↔red, yellow↔yellow (SCL), Grove white ↔ Qwiic blue (SDA)
+I2C chain: PN532 ──JST PH → JST SH──▶ gauge STEMMA QT #1
+           gauge STEMMA QT #2 ──Qwiic → Grove──▶ MaTouch Mabee I2C port (GPIO17 SDA / GPIO18 SCL)
 ```
 
 - The panel switch is a plain 2-wire SPST (beeps only when ON). Its red/black wire colours mean nothing: both go in the battery **+** line. Never land its black on battery −.
