@@ -28,7 +28,29 @@ With no saved Wi-Fi, the device opens a setup access point:
    - **Printer IP:** your K2 Plus's address (see step 3). It's used by *Update DB* to pull the printer's material database.
    - **Spoolman URL (blank = off):** e.g. `http://<spoolman-host>:7912`. Plain HTTP only; `https://` is reported as unsupported.
 
-You can change both later without the portal. Over the serial console, `printer <ip>` and `url <value>` set and save them, and `printer` / `url` print the current values.
+The two addresses are optional here: you can leave them blank and set them on the device instead (below).
+
+### Connect the printer
+
+On the device: **Settings → Connections → Printer → Edit**. Type the K2's IP address or name (e.g. `192.168.1.50`; see step 3 to find it), tap **Test**, then **Save**.
+
+- `Connected - material database found` means *Update Database* will work.
+- `Can't reach this address`: wrong address, or the device isn't on the printer's network.
+- `Reached, but no material database there`: something answered at that address, but it isn't a K2 (or its firmware is too old to serve the per-model database).
+
+Until a printer address is set, *Update Database* asks you to set one.
+
+### Connect Spoolman (optional)
+
+On the device: **Settings → Connections → Spoolman → Edit**. Type the host, e.g. `spoolman.lan` or `192.168.1.20`; `http://` and the default port `:7912` are added for you. Tap **Test**, then **Save**. Saving starts a sync straight away.
+
+- `Connected - Spoolman 0.27.1`: good.
+- `Can't reach this address` / `Answered, but it isn't Spoolman`: check the host and port.
+- To turn Spoolman off, **Clear** the field and **Save**.
+
+The Spoolman row on the Settings screen shows the sync state at all times: green dot `Live - synced 17:42`, red dot `Offline - ...` when the last sync failed.
+
+You can also set both over the serial console: `printer <ip>` and `url <value>` set and save them, and `printer` / `url` print the current values.
 
 ## 3. Find your printer
 
