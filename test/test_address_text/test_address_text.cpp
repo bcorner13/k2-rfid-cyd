@@ -1,0 +1,84 @@
+// Host tests for address tidying and connection-test wording: pio test -e native -f test_address_text
+#include <unity.h>
+#include <address_text.h>
+
+void setUp() {}
+void tearDown() {}
+
+static char out[96];
+
+static void spool(const char* in, AddrError want, const char* expect) {
+    TEST_ASSERT_EQUAL_INT((int)want, (int)tidySpoolmanUrl(in, out, sizeof(out)));
+    if (expect) TEST_ASSERT_EQUAL_STRING(expect, out);
+}
+static void printer(const char* in, AddrError want, const char* expect) {
+    TEST_ASSERT_EQUAL_INT((int)want, (int)tidyPrinterHost(in, out, sizeof(out)));
+    if (expect) TEST_ASSERT_EQUAL_STRING(expect, out);
+}
+
+void test_spoolman_bare_name()      { spool("spoolman.lan", AddrError::Ok, "http://spoolman.lan:7912"); }
+void test_spoolman_ip()             { spool("10.0.0.5", AddrError::Ok, "http://10.0.0.5:7912"); }
+void test_spoolman_full_kept()      { spool(" HTTP://Spoolman.lan:8000/ ", AddrError::Ok, "HTTP://Spoolman.lan:8000"); }
+void test_spoolman_scheme_no_port() { spool("http://spoolman.lan/", AddrError::Ok, "http://spoolman.lan:7912"); }
+void test_spoolman_https_refused()  { spool("https://x.lan", AddrError::Https, nullptr); }
+void test_spoolman_blank()          { spool("   ", AddrError::Empty, nullptr); }
+void test_spoolman_too_long() {
+    char tiny[10];
+    TEST_ASSERT_EQUAL_INT((int)AddrError::TooLong, (int)tidySpoolmanUrl("spoolman.lan", tiny, sizeof(tiny)));
+}
+
+void test_printer_strips_scheme()   { printer("http://k2plus01.lan/", AddrError::Ok, "k2plus01.lan"); }
+void test_printer_keeps_port()      { printer(" 10.0.0.5:4408/x ", AddrError::Ok, "10.0.0.5:4408"); }
+void test_printer_blank()           { printer("", AddrError::Empty, nullptr); }
+void test_printer_https_stripped()  { printer("HTTPS://k2.lan", AddrError::Ok, "k2.lan"); }
+
+void test_classify_spoolman() {
+    char v[16];
+    TEST_ASSERT_EQUAL_INT((int)TestOutcome::Ok, (int)classifySpoolman(200, R"({"version":"0.27.1","x":1})", v, sizeof(v)));
+    TEST_ASSERT_EQUAL_STRING("0.27.1", v);
+    TEST_ASSERT_EQUAL_INT((int)TestOutcome::WrongServer, (int)classifySpoolman(200, "<html>", v, sizeof(v)));
+    TEST_ASSERT_EQUAL_INT((int)TestOutcome::WrongServer, (int)classifySpoolman(200, "{}", v, sizeof(v)));
+    TEST_ASSERT_EQUAL_INT((int)TestOutcome::WrongServer, (int)classifySpoolman(404, "", v, sizeof(v)));
+    TEST_ASSERT_EQUAL_INT((int)TestOutcome::Unreachable, (int)classifySpoolman(-1, "", v, sizeof(v)));
+}
+
+void test_classify_printer() {
+    TEST_ASSERT_EQUAL_INT((int)TestOutcome::Ok, (int)classifyPrinter(200));
+    TEST_ASSERT_EQUAL_INT((int)TestOutcome::Ok, (int)classifyPrinter(206));
+    TEST_ASSERT_EQUAL_INT((int)TestOutcome::WrongServer, (int)classifyPrinter(404));
+    TEST_ASSERT_EQUAL_INT((int)TestOutcome::Unreachable, (int)classifyPrinter(-1));
+}
+
+void test_result_texts() {
+    testResultText(true, TestOutcome::Ok, "0.27.1", out, sizeof(out));
+    TEST_ASSERT_EQUAL_STRING("Connected - Spoolman 0.27.1", out);
+    testResultText(true, TestOutcome::Unreachable, "", out, sizeof(out));
+    TEST_ASSERT_EQUAL_STRING("Can't reach this address", out);
+    testResultText(true, TestOutcome::WrongServer, "", out, sizeof(out));
+    TEST_ASSERT_EQUAL_STRING("Answered, but it isn't Spoolman", out);
+    testResultText(false, TestOutcome::Ok, "", out, sizeof(out));
+    TEST_ASSERT_EQUAL_STRING("Connected - material database found", out);
+    testResultText(false, TestOutcome::Unreachable, "", out, sizeof(out));
+    TEST_ASSERT_EQUAL_STRING("Can't reach this address", out);
+    testResultText(false, TestOutcome::WrongServer, "", out, sizeof(out));
+    TEST_ASSERT_EQUAL_STRING("Reached, but no material database there", out);
+}
+
+int main(int, char**) {
+    UNITY_BEGIN();
+    RUN_TEST(test_spoolman_bare_name);
+    RUN_TEST(test_spoolman_ip);
+    RUN_TEST(test_spoolman_full_kept);
+    RUN_TEST(test_spoolman_scheme_no_port);
+    RUN_TEST(test_spoolman_https_refused);
+    RUN_TEST(test_spoolman_blank);
+    RUN_TEST(test_spoolman_too_long);
+    RUN_TEST(test_printer_strips_scheme);
+    RUN_TEST(test_printer_keeps_port);
+    RUN_TEST(test_printer_blank);
+    RUN_TEST(test_printer_https_stripped);
+    RUN_TEST(test_classify_spoolman);
+    RUN_TEST(test_classify_printer);
+    RUN_TEST(test_result_texts);
+    return UNITY_END();
+}
