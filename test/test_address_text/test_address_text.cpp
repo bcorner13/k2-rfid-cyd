@@ -40,7 +40,7 @@ void test_printer_space_refused()    { printer("k2 plus.lan", AddrError::BadChar
 void test_printer_query_refused()    { printer("k2.lan?x=1", AddrError::BadChars, nullptr); }
 // A path after the host is percent-encoded.
 void test_spoolman_path_encoded()    { spool("host:7912/my path", AddrError::Ok, "http://host:7912/my%20path"); }
-void test_printer_strips_scheme()   { printer("http://k2plus01.lan/", AddrError::Ok, "k2plus01.lan"); }
+void test_printer_strips_scheme()   { printer("http://K2Plus.lan/", AddrError::Ok, "K2Plus.lan"); }
 void test_printer_keeps_port()      { printer(" 10.0.0.5:4408/x ", AddrError::Ok, "10.0.0.5:4408"); }
 void test_printer_blank()           { printer("", AddrError::Empty, nullptr); }
 void test_printer_https_stripped()  { printer("HTTPS://k2.lan", AddrError::Ok, "k2.lan"); }

@@ -92,7 +92,7 @@ inline AddrError tidySpoolmanUrl(const char* in, char* out, size_t n) {
     return AddrError::Ok;
 }
 
-/// "http://k2plus01.lan/x" -> "k2plus01.lan". Keeps a port. Update DB adds the scheme and path itself.
+/// "http://K2Plus.lan/x" -> "K2Plus.lan". Keeps a port. Update DB adds the scheme and path itself.
 inline AddrError tidyPrinterHost(const char* in, char* out, size_t n) {
     using namespace address_text_detail;
     Parsed p = parse(in);

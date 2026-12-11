@@ -22,7 +22,7 @@ network: the owner must find the device's address first; `.local` doesn't work o
   - Spoolman input is tidied on save: spaces and trailing `/` dropped, `http://` added, `:7912` added when no
     port is given (`spoolman.lan` → `http://spoolman.lan:7912`). `https://` is refused with a message
     (the client has no TLS).
-  - Printer input is tidied to a bare host (`http://` and any path dropped; `k2plus01.lan`, `10.0.0.5` kept).
+  - Printer input is tidied to a bare host (`http://` and any path dropped; `K2Plus.lan`, `10.0.0.5` kept).
   - **Test** runs on a background task (the screen never freezes; connect timeout 2 s):
     Spoolman `GET <url>/api/v1/info` → `Connected - Spoolman 0.27.1` / `Can't reach this address` /
     `Answered, but it isn't Spoolman`.

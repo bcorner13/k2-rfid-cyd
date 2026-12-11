@@ -34,7 +34,7 @@
 - `TestOutcome classifyPrinter(int httpCode)` — 200/206 Ok; < 0 Unreachable; else WrongServer.
 - `void testResultText(bool spoolman, TestOutcome o, const char* version, char* out, size_t n)` — the spec's texts.
 
-- [ ] Tests: `spoolman.lan`→`http://spoolman.lan:7912`; ` HTTP://Spoolman.lan:8000/ `→`HTTP://Spoolman.lan:8000`; `10.0.0.5`→`http://10.0.0.5:7912`; `https://x`→Https; `"  "`→Empty; tiny buffer→TooLong. Printer: `http://k2plus01.lan/`→`k2plus01.lan`; `10.0.0.5:4408/x`→`10.0.0.5:4408`. classifySpoolman: (200,`{"version":"0.27.1"}`)→Ok+`0.27.1`; (200,`<html>`)→WrongServer; (200,`{}`)→WrongServer; (404,..)→WrongServer; (-1,"")→Unreachable. classifyPrinter: 200,206→Ok; 404→WrongServer; -1→Unreachable. Each testResultText string.
+- [ ] Tests: `spoolman.lan`→`http://spoolman.lan:7912`; ` HTTP://Spoolman.lan:8000/ `→`HTTP://Spoolman.lan:8000`; `10.0.0.5`→`http://10.0.0.5:7912`; `https://x`→Https; `"  "`→Empty; tiny buffer→TooLong. Printer: `http://K2Plus.lan/`→`K2Plus.lan`; `10.0.0.5:4408/x`→`10.0.0.5:4408`. classifySpoolman: (200,`{"version":"0.27.1"}`)→Ok+`0.27.1`; (200,`<html>`)→WrongServer; (200,`{}`)→WrongServer; (404,..)→WrongServer; (-1,"")→Unreachable. classifyPrinter: 200,206→Ok; 404→WrongServer; -1→Unreachable. Each testResultText string.
 - [ ] Run `pio test -e native -f test_address_text` → fails (header missing).
 - [ ] Implement; `pio test -e native` → all pass. Commit `feat(settings): tidy addresses and word connection tests`.
 

@@ -11,8 +11,7 @@ The MaTouch V3.1 charges the 1S 3.7 V LiPo on-board but exposes no state of char
 | Part | Role |
 |---|---|
 | **Adafruit MAX17048 breakout (#5580)** | Fuel gauge: 2× JST-PH battery pass-through, 2× STEMMA QT (JST SH 4-pin), pins VIN/GND/SCL/SDA/INT/QSTRT. Buy the genuine part: a Newfame clone never answered on I2C and was returned (2026-11-28). |
-| **4-pin JST PH to JST SH cable** (Adafruit: "STEMMA to STEMMA QT") | I2C PN532 → gauge: PH end at the PN532, SH end in one of the gauge's STEMMA QT sockets. |
-| **SparkFun Qwiic ↔ Grove adapter, 100 mm** | I2C gauge → MaTouch: Qwiic end in the gauge's other STEMMA QT socket, Grove end in the Mabee I2C port. |
+| **2× 4-pin JST PH ↔ JST SH cable** (Adafruit: "STEMMA to STEMMA QT") | I2C: one cable PN532 ↔ gauge, one gauge ↔ MaTouch Mabee I2C port. The gauge's I2C sockets are STEMMA QT (JST SH). |
 | **JST-PH 2.0 2-pin plug leads ×2** (or a plug-to-plug cable), plus the power switch | Gauge BAT B → MaTouch battery socket. **Not ordered with the first batch.** The battery's own plug is PH 2.0 (clicks into the gauge, 2026-11-27). |
 
 On arrival, check the chip marking reads **17048**, not 17043. The 17043 has no CRATE register, so it can't report a charge rate.
@@ -27,8 +26,8 @@ gauge BAT B ─PH pigtail─ red ─[SPST switch, both wires in series]─ red �
                          black ──────────────────────────────────── black
                          ▲ STILL MISSING: 2× JST-PH 2.0 2-pin pigtails
 
-I2C chain: PN532 ──JST PH → JST SH──▶ gauge STEMMA QT #1
-           gauge STEMMA QT #2 ──Qwiic → Grove──▶ MaTouch Mabee I2C port (GPIO17 SDA / GPIO18 SCL)
+I2C chain: PN532 ──[JST PH ↔ JST SH]── gauge (STEMMA QT, pass-through) ──[JST PH ↔ JST SH]── MaTouch Mabee I2C port
+           (GPIO17 SDA / GPIO18 SCL)
 ```
 
 - The panel switch is a plain 2-wire SPST (beeps only when ON). Its red/black wire colours mean nothing: both go in the battery **+** line. Never land its black on battery −.
