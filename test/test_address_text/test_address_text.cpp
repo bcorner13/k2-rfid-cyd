@@ -18,7 +18,11 @@ static void printer(const char* in, AddrError want, const char* expect) {
 
 void test_spoolman_bare_name()      { spool("spoolman.lan", AddrError::Ok, "http://spoolman.lan:7912"); }
 void test_spoolman_ip()             { spool("10.0.0.5", AddrError::Ok, "http://10.0.0.5:7912"); }
-void test_spoolman_full_kept()      { spool(" HTTP://Spoolman.lan:8000/ ", AddrError::Ok, "HTTP://Spoolman.lan:8000"); }
+// HTTPClient compares the scheme case-sensitively, so it must be stored lower-case.
+void test_spoolman_full_kept()      { spool(" HTTP://Spoolman.lan:8000/ ", AddrError::Ok, "http://Spoolman.lan:8000"); }
+void test_spoolman_api_path_dropped() { spool("spoolman.lan:7912/api/v1/", AddrError::Ok, "http://spoolman.lan:7912"); }
+void test_spoolman_scheme_only()     { spool("http://", AddrError::Empty, nullptr); }
+void test_printer_scheme_only()      { printer("http://", AddrError::Empty, nullptr); }
 void test_spoolman_scheme_no_port() { spool("http://spoolman.lan/", AddrError::Ok, "http://spoolman.lan:7912"); }
 void test_spoolman_https_refused()  { spool("https://x.lan", AddrError::Https, nullptr); }
 void test_spoolman_blank()          { spool("   ", AddrError::Empty, nullptr); }
@@ -69,6 +73,9 @@ int main(int, char**) {
     RUN_TEST(test_spoolman_bare_name);
     RUN_TEST(test_spoolman_ip);
     RUN_TEST(test_spoolman_full_kept);
+    RUN_TEST(test_spoolman_api_path_dropped);
+    RUN_TEST(test_spoolman_scheme_only);
+    RUN_TEST(test_printer_scheme_only);
     RUN_TEST(test_spoolman_scheme_no_port);
     RUN_TEST(test_spoolman_https_refused);
     RUN_TEST(test_spoolman_blank);

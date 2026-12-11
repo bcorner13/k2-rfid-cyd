@@ -44,8 +44,22 @@ void run(const Request& req, Result& res) {
     const int code = http.GET();
     Serial.printf("ConnTest: GET %s -> %d (%lu ms)\n", url.c_str(), code, (unsigned long)(millis() - started));
     if (req.spoolman) {
+        // Bounded read: a wrong server may stream forever (e.g. the K2's camera on :8080) or send a huge
+        // chunked body, and getString() would wait or grow without limit.
         String body;
-        if (code == 200 && http.getSize() <= MAX_INFO_BYTES) body = http.getString();
+        if (code == 200) {
+            WiFiClient* stream = http.getStreamPtr();
+            const uint32_t deadline = millis() + READ_TIMEOUT_MS;
+            char buf[256];
+            while (stream && (int)body.length() < MAX_INFO_BYTES && (int32_t)(millis() - deadline) < 0 &&
+                   (stream->connected() || stream->available())) {
+                const int avail = stream->available();
+                if (avail <= 0) { delay(10); continue; }
+                const int got = stream->readBytes(buf, avail < (int)sizeof(buf) ? avail : (int)sizeof(buf));
+                if (got <= 0) break;
+                body.concat(buf, got);
+            }
+        }
         res.outcome = classifySpoolman(code, body.c_str(), res.version, sizeof(res.version));
     } else {
         res.outcome = classifyPrinter(code);

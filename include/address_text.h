@@ -21,32 +21,40 @@ inline bool startsWithNoCase(const char* s, size_t len, const char* prefix) {
         if (std::tolower(static_cast<unsigned char>(s[i])) != prefix[i]) return false;
     return true;
 }
-/// Trim spaces and trailing '/'; returns the start and sets len.
-inline const char* trim(const char* in, size_t& len) {
+inline bool endsWithNoCase(const char* s, size_t len, const char* suffix) {
+    const size_t p = std::strlen(suffix);
+    return len >= p && startsWithNoCase(s + len - p, p, suffix);
+}
+struct Parsed { const char* s; size_t len; bool https; };
+/// Trim spaces, drop an http:// or https:// scheme (any case), then trailing '/'.
+inline Parsed parse(const char* in) {
     while (*in && std::isspace(static_cast<unsigned char>(*in))) ++in;
-    len = std::strlen(in);
-    while (len > 0 && (std::isspace(static_cast<unsigned char>(in[len - 1])) || in[len - 1] == '/')) --len;
-    return in;
+    size_t len = std::strlen(in);
+    while (len > 0 && std::isspace(static_cast<unsigned char>(in[len - 1]))) --len;
+    Parsed p{in, len, false};
+    if (startsWithNoCase(p.s, p.len, "https://"))     { p.s += 8; p.len -= 8; p.https = true; }
+    else if (startsWithNoCase(p.s, p.len, "http://")) { p.s += 7; p.len -= 7; }
+    while (p.len > 0 && p.s[p.len - 1] == '/') --p.len;
+    return p;
 }
 }  // namespace address_text_detail
 
-/// "spoolman.lan" -> "http://spoolman.lan:7912". Keeps a given scheme case and port. https is refused
-/// (the client has no TLS).
+/// "spoolman.lan" -> "http://spoolman.lan:7912". The scheme is always written lower-case (HTTPClient
+/// compares it case-sensitively); a given port is kept; a pasted "/api/v1" is dropped (the client adds it).
+/// https is refused: the client has no TLS.
 inline AddrError tidySpoolmanUrl(const char* in, char* out, size_t n) {
     using namespace address_text_detail;
-    size_t len;
-    const char* s = trim(in, len);
-    if (len == 0) return AddrError::Empty;
-    if (startsWithNoCase(s, len, "https://")) return AddrError::Https;
-    const bool hasScheme = startsWithNoCase(s, len, "http://");
-    const size_t hostStart = hasScheme ? 7 : 0;
-    size_t hostEnd = hostStart;                       // host[:port] ends at the first '/'
-    while (hostEnd < len && s[hostEnd] != '/') ++hostEnd;
+    Parsed p = parse(in);
+    if (p.https) return AddrError::Https;
+    if (endsWithNoCase(p.s, p.len, "/api/v1")) p.len -= 7;
+    while (p.len > 0 && p.s[p.len - 1] == '/') --p.len;
+    if (p.len == 0) return AddrError::Empty;
+    size_t hostEnd = 0;                               // host[:port] ends at the first '/'
+    while (hostEnd < p.len && p.s[hostEnd] != '/') ++hostEnd;
     bool hasPort = false;
-    for (size_t i = hostStart; i < hostEnd; i++) hasPort |= s[i] == ':';
-    const int w = std::snprintf(out, n, "%s%.*s%s%.*s", hasScheme ? "" : "http://",
-                                static_cast<int>(hostEnd), s, hasPort ? "" : ":7912",
-                                static_cast<int>(len - hostEnd), s + hostEnd);
+    for (size_t i = 0; i < hostEnd; i++) hasPort |= p.s[i] == ':';
+    const int w = std::snprintf(out, n, "http://%.*s%s%.*s", static_cast<int>(hostEnd), p.s,
+                                hasPort ? "" : ":7912", static_cast<int>(p.len - hostEnd), p.s + hostEnd);
     if (w < 0 || static_cast<size_t>(w) >= n) return AddrError::TooLong;
     return AddrError::Ok;
 }
@@ -54,14 +62,11 @@ inline AddrError tidySpoolmanUrl(const char* in, char* out, size_t n) {
 /// "http://k2plus01.lan/x" -> "k2plus01.lan". Keeps a port. Update DB adds the scheme and path itself.
 inline AddrError tidyPrinterHost(const char* in, char* out, size_t n) {
     using namespace address_text_detail;
-    size_t len;
-    const char* s = trim(in, len);
-    if (startsWithNoCase(s, len, "https://"))     { s += 8; len -= 8; }
-    else if (startsWithNoCase(s, len, "http://")) { s += 7; len -= 7; }
+    Parsed p = parse(in);
     size_t end = 0;
-    while (end < len && s[end] != '/') ++end;
+    while (end < p.len && p.s[end] != '/') ++end;
     if (end == 0) return AddrError::Empty;
-    const int w = std::snprintf(out, n, "%.*s", static_cast<int>(end), s);
+    const int w = std::snprintf(out, n, "%.*s", static_cast<int>(end), p.s);
     if (w < 0 || static_cast<size_t>(w) >= n) return AddrError::TooLong;
     return AddrError::Ok;
 }
