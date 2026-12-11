@@ -2,6 +2,7 @@
 #include <unity.h>
 #include <ArduinoJson.h>
 #include <local_materials.h>
+#include <bundled_local_materials.h>
 
 void setUp() {}
 void tearDown() {}
@@ -70,6 +71,20 @@ void test_malformed_local_returns_false() {
     }
 }
 
+void test_bundled_hatchbox_entry() {
+    JsonDocument db; loadMain(db); LocalMergeStats st;
+    TEST_ASSERT_TRUE(appendLocalMaterials(db, BUNDLED_LOCAL_MATERIALS, st));
+    TEST_ASSERT_EQUAL(1u, st.added);
+    JsonObject b = list(db)[1]["base"];
+    TEST_ASSERT_EQUAL_STRING("HB001", b["id"]);
+    TEST_ASSERT_EQUAL_STRING("Hatchbox", b["brand"]);
+    TEST_ASSERT_EQUAL_STRING("PETG Standard", b["name"]);
+    TEST_ASSERT_EQUAL_STRING("PETG", b["meterialType"]);
+    TEST_ASSERT_EQUAL_STRING("00003", b["tagId"]);
+    TEST_ASSERT_EQUAL_STRING("#B87333", b["colors"][0]);
+    TEST_ASSERT_EQUAL_STRING("Copper", b["mixColorInfoList"][0]["colorEn"]);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_tag_id_prefers_tagId);
@@ -81,5 +96,6 @@ int main(int, char**) {
     RUN_TEST(test_unknown_tagId_skipped);
     RUN_TEST(test_tagId_pointing_at_local_entry_skipped);
     RUN_TEST(test_malformed_local_returns_false);
+    RUN_TEST(test_bundled_hatchbox_entry);
     return UNITY_END();
 }
