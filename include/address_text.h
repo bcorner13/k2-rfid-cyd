@@ -128,6 +128,7 @@ inline void testResultText(bool spoolman, TestOutcome o, const char* version, ch
     switch (o) {
         case TestOutcome::Ok:
             if (spoolman) std::snprintf(out, n, "Connected - Spoolman %s", version ? version : "");
+            else if (version && *version) std::snprintf(out, n, "Connected - material database found (%s)", version);
             else          std::snprintf(out, n, "Connected - material database found");
             return;
         case TestOutcome::Unreachable:

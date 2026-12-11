@@ -71,6 +71,8 @@ void test_result_texts() {
     TEST_ASSERT_EQUAL_STRING("Answered, but it isn't Spoolman", out);
     testResultText(false, TestOutcome::Ok, "", out, sizeof(out));
     TEST_ASSERT_EQUAL_STRING("Connected - material database found", out);
+    testResultText(false, TestOutcome::Ok, "K2 Pro", out, sizeof(out));   // detected model
+    TEST_ASSERT_EQUAL_STRING("Connected - material database found (K2 Pro)", out);
     testResultText(false, TestOutcome::Unreachable, "", out, sizeof(out));
     TEST_ASSERT_EQUAL_STRING("Can't reach this address", out);
     testResultText(false, TestOutcome::WrongServer, "", out, sizeof(out));

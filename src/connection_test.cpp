@@ -2,6 +2,7 @@
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include <network_manager.h>
+#include <printer_model.h>
 
 ConnectionTest connTest;
 
@@ -22,28 +23,55 @@ struct Request {
 struct Result {
     uint32_t gen;
     TestOutcome outcome;
-    char version[24];
+    char version[24];   // Spoolman: its version. Printer: the detected model's name
+    char model[16];     // printer: the code that answered
 };
 
 void run(const Request& req, Result& res) {
     res.gen = req.gen;
     res.version[0] = '\0';
+    res.model[0] = '\0';
     res.outcome = TestOutcome::Unreachable;
     if (WiFi.status() != WL_CONNECTED) return;
+
+    if (!req.spoolman) {   // try each model's file (K2 Plus / Pro / ...), first bytes only
+        const char* codes[8];
+        const size_t n = modelCandidates(req.model, codes, 8);
+        for (size_t i = 0; i < n; i++) {
+            HTTPClient http;
+            http.setReuse(false);
+            http.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            http.setTimeout(READ_TIMEOUT_MS);
+            const String url = AppNetwork::buildDBURL(String(req.addr), String(codes[i]));
+            if (!http.begin(url)) return;
+            http.addHeader("Range", "bytes=0-99");
+            const int code = http.GET();
+            http.end();
+            Serial.printf("ConnTest: GET %s -> %d\n", url.c_str(), code);
+            const ProbeStep step = probeStep(code);
+            if (step == ProbeStep::Found) {
+                snprintf(res.model, sizeof(res.model), "%s", codes[i]);
+                snprintf(res.version, sizeof(res.version), "%s", modelName(codes[i]));
+                res.outcome = TestOutcome::Ok;
+                return;
+            }
+            res.outcome = classifyPrinter(code);
+            if (step == ProbeStep::Stop) return;
+        }
+        return;
+    }
 
     HTTPClient http;
     http.setReuse(false);
     http.setConnectTimeout(CONNECT_TIMEOUT_MS);
     http.setTimeout(READ_TIMEOUT_MS);
-    String url = req.spoolman ? String(req.addr) + "/api/v1/info"
-                              : AppNetwork::buildDBURL(String(req.addr), String(req.model));
+    String url = String(req.addr) + "/api/v1/info";
     if (!http.begin(url)) return;
-    if (!req.spoolman) http.addHeader("Range", "bytes=0-99");   // Update DB's own file; first bytes only
 
     const uint32_t started = millis();
     const int code = http.GET();
     Serial.printf("ConnTest: GET %s -> %d (%lu ms)\n", url.c_str(), code, (unsigned long)(millis() - started));
-    if (req.spoolman) {
+    {
         // Bounded read: a wrong server may stream forever (e.g. the K2's camera on :8080) or send a huge
         // chunked body, and getString() would wait or grow without limit.
         String body;
@@ -61,8 +89,6 @@ void run(const Request& req, Result& res) {
             }
         }
         res.outcome = classifySpoolman(code, body.c_str(), res.version, sizeof(res.version));
-    } else {
-        res.outcome = classifyPrinter(code);
     }
     http.end();
 }
@@ -101,13 +127,14 @@ bool ConnectionTest::start(bool spoolman, const char* addr, const char* model) {
     return true;
 }
 
-bool ConnectionTest::poll(TestOutcome& outcome, char* version, size_t vn) {
+bool ConnectionTest::poll(TestOutcome& outcome, char* version, size_t vn, char* model, size_t mn) {
     if (!results_) return false;
     Result res;
     if (xQueueReceive(results_, &res, 0) != pdTRUE) return false;
     if (res.gen != gen_) return false;   // an abandoned test
     outcome = res.outcome;
     snprintf(version, vn, "%s", res.version);
+    if (model && mn) snprintf(model, mn, "%s", res.model);
     return true;
 }
 

@@ -15,8 +15,9 @@ public:
     /// Spoolman: addr is a tidied base URL. Printer: a tidied host; model is the printer model code.
     /// Returns false if the task isn't running.
     bool start(bool spoolman, const char* addr, const char* model);
-    /// True once, when the result of the latest start() arrives.
-    bool poll(TestOutcome& outcome, char* version, size_t vn);
+    /// True once, when the result of the latest start() arrives. Printer: version = detected model's name,
+    /// model = its code (tries every K2 model's file, printer_model.h).
+    bool poll(TestOutcome& outcome, char* version, size_t vn, char* model = nullptr, size_t mn = 0);
     void cancel();   // forget the running test; its result will be dropped
 
 private:

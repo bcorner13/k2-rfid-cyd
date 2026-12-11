@@ -36,6 +36,7 @@ private:
     bool testing_ = false;
     char tested_[128] = "";           // tidied address of the last finished test
     TestOutcome testedOutcome_ = TestOutcome::Unreachable;
+    char testedModel_[16] = "";       // printer: the model code whose database answered
 };
 
 extern ScreenAddressEdit screenAddressEdit;

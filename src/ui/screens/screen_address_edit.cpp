@@ -136,6 +136,8 @@ void ScreenAddressEdit::save() {
         if (!cleared) spoolmanSync.kick();
     } else {
         config.data.printer_ip = cleared ? "" : addr;
+        if (testedThis && testedOutcome_ == TestOutcome::Ok && testedModel_[0])
+            config.data.printer_model = testedModel_;   // K2 Plus / Pro / ... as detected by Test
         config.save();
     }
     const char* what = spoolman_ ? "Spoolman" : "Printer";
@@ -168,7 +170,7 @@ void ScreenAddressEdit::onTimer(lv_timer_t* t) {
     if (!self->testing_) return;
     TestOutcome o;
     char version[24];
-    if (!connTest.poll(o, version, sizeof(version))) return;
+    if (!connTest.poll(o, version, sizeof(version), self->testedModel_, sizeof(self->testedModel_))) return;
     self->testing_ = false;
     self->testedOutcome_ = o;
     lv_obj_clear_state(self->btnTest, LV_STATE_DISABLED);

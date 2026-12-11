@@ -1,3 +1,4 @@
+#include <printer_model.h>
 #include <spoolman_sync.h>
 #include <network_manager.h>
 #include <LittleFS.h>
@@ -192,15 +193,32 @@ DBUpdateResult AppNetwork::updateFilamentDBWithValidation() {
         return result;
     }
 
-    // FSD Section 5.6 step 4: Download
-    String url = buildDBURL(config.data.printer_ip, config.data.printer_model);
-    Serial.println("Updating from: " + url);
-
+    // FSD Section 5.6 step 4: Download. Each K2 model serves its own file (K2 Plus F008, K2 Pro F012, ...):
+    // try the saved code, then the others, then the generic file, and remember the one that answers.
     // Printer unreachable (e.g. on another network) = give up in 2 s, not the 5 s default.
     // Read timeout stays generous: the ~430 KB download is slow but steady.
-    http.setConnectTimeout(DB_CONNECT_TIMEOUT_MS);
-    http.begin(url);
-    int httpCode = http.GET();
+    const char* codes[8];
+    const size_t codeCount = modelCandidates(config.data.printer_model.c_str(), codes, 8);
+    String url;
+    int httpCode = -1;
+    for (size_t i = 0; i < codeCount; i++) {
+        url = buildDBURL(config.data.printer_ip, codes[i]);
+        Serial.println("Updating from: " + url);
+        http.setConnectTimeout(DB_CONNECT_TIMEOUT_MS);
+        http.begin(url);
+        httpCode = http.GET();
+        const ProbeStep step = probeStep(httpCode);
+        if (step == ProbeStep::Found) {
+            if (config.data.printer_model != codes[i]) {
+                Serial.printf("DB update: printer serves the %s file (%s); remembering it\n", modelName(codes[i]), codes[i]);
+                config.data.printer_model = codes[i];
+                config.save();
+            }
+            break;
+        }
+        if (step == ProbeStep::Stop) break;
+        http.end();
+    }
 
     if (httpCode != HTTP_CODE_OK) {
         result.message = "Cannot reach printer (HTTP " + String(httpCode) + ")";
