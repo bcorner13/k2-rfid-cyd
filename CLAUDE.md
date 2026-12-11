@@ -45,7 +45,7 @@ WiFi, RFID (Auto-Read), and sound (GPIO19) are fully active and integrated into 
 | Module | Files | Role |
 |--------|-------|------|
 | **Display** | `src/lvgl_display.cpp`, `include/LGFX_Config.h` | LovyanGFX + LVGL 9 display/touch driver init |
-| **FilamentDB** | `src/filament_db.cpp`, `include/filament_db.h` | Loads `material_database.json` (SD card copy if present, else LittleFS; `include/material_db_store.h`) into `std::vector<FilamentProfile>` cache; provides dropdown option strings |
+| **FilamentDB** | `src/filament_db.cpp`, `include/filament_db.h` | Loads `material_database.json` (SD card copy if present, else LittleFS; `include/material_db_store.h`) into `std::vector<FilamentProfile>` cache, plus compiled-in local brands (`data/local_materials.json` → `include/bundled_local_materials.h`, `include/local_materials.h`); provides dropdown option strings |
 | **SpoolData** | `include/spool_data.h` | CFS tag payload model; constructs from `FilamentProfile` (write path) or raw tag string (read path); 5-char material ID on-tag (e.g. `01001`, `E1001`); maps material codes to marketing names (e.g., Hyper PLA) |
 | **RFID** | `src/rfid_driver.cpp`, `include/rfid_driver.h` | PN532 driver; Key A derivation from UID; `readCFSTag()`/`writeCFSTag()` |
 | **UIManager** | `src/ui/ui_manager.cpp` | Screen management, event handling, `currentSpool`, color picker, `updateDashboardFromSpool()` |
@@ -71,6 +71,9 @@ WiFi, RFID (Auto-Read), and sound (GPIO19) are fully active and integrated into 
 ### Material database (`data/material_database.json` → LittleFS `/material_database.json`; Update DB → SD `/material_database.json`)
 Update DB writes the merged DB to the SD card when one is mounted (the RGB panel slid diagonally during the 430 KB LittleFS write, inferred to be a PSRAM stall; SD write 0.6 s vs 5.8 s, 2026-11-25), and the SD copy then wins at boot. **So after an `uploadfs` of a new `data/material_database.json`, the SD copy still shadows it**: delete `/material_database.json` from the card, or press Update DB (which merges into the SD copy). The repo's product colours also reach the board through `include/bundled_colors.h` (`scripts/gen_bundled_colors.py`).
 JSON with `result.list[]` array. Each entry has `base.{id, brand, name, meterialType, colors[]}` and `kvParam.{nozzle_temperature, hot_plate_temp}`. Note: upstream field is `meterialType` (typo). Parsed by `FilamentDB` with ArduinoJson v7 into `std::vector<FilamentProfile>` cache.
+
+### Local materials (`data/local_materials.json` → `include/bundled_local_materials.h`)
+Brands Creality doesn't catalogue (Hatchbox). The printer has no ID for them: with a Hatchbox preset in a CFS slot it stores the Generic ID (`000003`, measured 2026-12-11). Each entry has its own `base.id` (e.g. `HB001`, used for device-side lookups such as the colour picker) and a `base.tagId` (a main-DB id, e.g. `00003`), which is what `SpoolData` writes to the tag (`getMaterialId()` = tag, `getProfileId()` = DB entry). Appended to the in-memory DB on every load; Update DB never sees them. Compiled in rather than a LittleFS file because `uploadfs` wipes `config.json`. After editing the JSON run `python3 scripts/gen_local_materials.py` (it refuses an id clash or a tagId that isn't a main-DB id). Design: `docs/superpowers/specs/2026-12-11-hatchbox-brand-design.md`.
 
 ### CFS tag payload (SpoolData string)
 Fixed-length ASCII string (34+ chars) written to MIFARE Classic 1K via PN532:

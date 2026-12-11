@@ -9,6 +9,8 @@
 #include <SD.h>
 #include <material_db_store.h>
 #include <sd_storage.h>
+#include <local_materials.h>
+#include <bundled_local_materials.h>
 
 FilamentDB filamentDB;
 
@@ -108,6 +110,16 @@ bool FilamentDB::loadDatabase() {
         return false;
     }
 
+    if (!doc["result"]["list"].isNull()) {
+        // Brands Creality doesn't catalogue (Hatchbox, ...). Compiled in, so Update DB never touches them.
+        LocalMergeStats lst;
+        if (appendLocalMaterials(doc, BUNDLED_LOCAL_MATERIALS, lst))
+            Serial.printf("Local materials: %u added, %u id clashes, %u bad tagId skipped\n",
+                          lst.added, lst.skippedIdClash, lst.skippedBadTagId);
+        else
+            Serial.println("Local materials: bundled JSON invalid, skipped");
+    }
+
     JsonArray arr = doc["result"]["list"].as<JsonArray>();
     if (arr.isNull()) {
         Serial.println("ERROR: 'result.list' missing or invalid");
@@ -133,6 +145,7 @@ bool FilamentDB::loadDatabase() {
 
         FilamentProfile profile;
         profile.id            = id;
+        profile.tag_id        = base["tagId"] | "";
         profile.brand         = base["brand"] | "";
         profile.name          = base["name"] | "";
         profile.material_type = base["meterialType"] | "";

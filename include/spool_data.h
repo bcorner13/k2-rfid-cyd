@@ -4,7 +4,7 @@
  * @brief CFS tag payload: fixed-length string encoding and in-memory representation.
  *
  * SpoolData can be built from a FilamentProfile (for writing to tag) or from
- * a raw RFID string (reading from tag). Material type is 5 chars on-tag;
+ * a raw RFID string (reading from tag). The 5-char material ID is on-tag;
  * brand is not stored on-tag (lost on read). trim_copy() is used so tag
  * fields match UI dropdown options. See docs/rfid/creality-k2plus-rfid-spec.md.
  */
@@ -16,6 +16,7 @@
 #include <vector>
 #include "filament_profile.h"
 #include "cfs_weight.h"
+#include "local_materials.h"
 
 // Helper to format strings
 inline std::string format_hex(uint32_t val, int digits) {
@@ -41,7 +42,8 @@ struct SpoolData {
         _displayName = std::string(profile.name.c_str());
         _brandName = trim_copy(profile.brand.c_str());
         _materialType = trim_copy(profile.material_type.c_str());
-        _materialId = trim_copy(profile.id.c_str());   // 5-digit DB id, e.g. "01001" — this is what goes on the tag
+        _profileId = trim_copy(profile.id.c_str());    // device-side lookups (colours); "HB001" for a local brand
+        _materialId = tagMaterialId(_profileId, trim_copy(profile.tag_id.c_str()));   // what goes on the tag, e.g. "01001"
         _materialColorNumeric = profile.color_hex;
         _materialColorString = profile.color_name.c_str();
         _materialWeight = cfs::snapWeight(profile.weight_g);
@@ -77,6 +79,7 @@ struct SpoolData {
         _materialBatch = spooldata.substr(9, 2);
         _materialType = trim_copy(spooldata.substr(12, 5));
         _materialId = _materialType;   // keep the raw code before mapping to a display name
+        _profileId = _materialId;
 
         // Map known vendor codes to brand names used in the DB / UI brand dropdown.
         // 0276 = Creality (confirmed). Unknown vendors fall back to "Generic" (index 0).
@@ -118,7 +121,8 @@ struct SpoolData {
     std::string getColorName() const { return _materialColorString; }
     uint32_t getColorHex() const { return _materialColorNumeric; }
     uint32_t getWeight() const { return _materialWeight; }
-    std::string getMaterialId() const { return _materialId; }
+    std::string getMaterialId() const { return _materialId; }   // on the tag
+    std::string getProfileId() const { return _profileId; }     // in FilamentDB (differs for local brands)
 
     // Setters
     // Snapped to a CFS spool size (250/500/600/750/1000 g): the tag can't hold anything else.
@@ -137,6 +141,7 @@ struct SpoolData {
 
     void setMaterialId(const char* id) {
         _materialId = id ? trim_copy(std::string(id)) : "";
+        _profileId = _materialId;
         _generateSpooldataString();
     }
 
@@ -191,6 +196,7 @@ struct SpoolData {
     std::string _materialVendor = "";
     std::string _materialType = "";
     std::string _materialId = "";
+    std::string _profileId = "";
     std::string _brandName = ""; // Added brand name member
     uint32_t _materialWeight = 0;
     uint32_t _materialColorNumeric = 0;

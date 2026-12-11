@@ -305,7 +305,7 @@ void ScreenMain::update(const SpoolData& data) {
     lv_obj_set_style_bg_color(colorBlock, lv_color_hex(data.getColorHex()), 0);
     lv_obj_set_style_text_color(labelHexColor, contrasting_text_color(data.getColorHex()), 0);
     {   // "Dark Green\n#212721" from the product's own colour names, else "~Red\n#E00000"
-        const String name = filamentDB.productColorName(data.getMaterialId().c_str(), data.getColorHex());
+        const String name = filamentDB.productColorName(data.getProfileId().c_str(), data.getColorHex());
         char label[64];
         formatColorLabel(name.c_str(), data.getColorHex(), label, sizeof(label));
         lv_label_set_text(labelHexColor, label);

@@ -782,8 +782,8 @@ void UIManager::markPickerSelection() {
 void UIManager::showColorPicker() {
     lv_obj_clean(pickerProductRow);
     FilamentProfile prof;
-    bool have = currentSpool.getMaterialId().length() == 5 &&
-                filamentDB.getProfileById(currentSpool.getMaterialId().c_str(), prof) && !prof.colors.empty();
+    bool have = currentSpool.getProfileId().length() == 5 &&
+                filamentDB.getProfileById(currentSpool.getProfileId().c_str(), prof) && !prof.colors.empty();
     if (have) {
         lv_label_set_text_fmt(pickerProductLabel, "%s colors", prof.name.c_str());
         for (size_t i = 0; i < prof.colors.size(); i++)

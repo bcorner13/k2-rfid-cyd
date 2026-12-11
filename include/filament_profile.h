@@ -13,6 +13,7 @@
 
 struct FilamentProfile {
     String id;
+    String tag_id; // local brands only: the main-DB id written to the tag (empty = write id)
     String brand;
     String name; // e.g., Hyper PLA
     String material_type; // e.g., PLA, PETG
