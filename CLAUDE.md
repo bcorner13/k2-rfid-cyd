@@ -46,7 +46,7 @@ WiFi, RFID (Auto-Read), and sound (GPIO19) are fully active and integrated into 
 |--------|-------|------|
 | **Display** | `src/lvgl_display.cpp`, `include/LGFX_Config.h` | LovyanGFX + LVGL 9 display/touch driver init |
 | **FilamentDB** | `src/filament_db.cpp`, `include/filament_db.h` | Loads `material_database.json` (SD card copy if present, else LittleFS; `include/material_db_store.h`) into `std::vector<FilamentProfile>` cache; provides dropdown option strings |
-| **SpoolData** | `include/spool_data.h` | CFS tag payload model; constructs from `FilamentProfile` (write path) or raw tag string (read path); 5-char material type on-tag; maps material codes to marketing names (e.g., Hyper PLA) |
+| **SpoolData** | `include/spool_data.h` | CFS tag payload model; constructs from `FilamentProfile` (write path) or raw tag string (read path); 5-char material ID on-tag (e.g. `01001`, `E1001`); maps material codes to marketing names (e.g., Hyper PLA) |
 | **RFID** | `src/rfid_driver.cpp`, `include/rfid_driver.h` | PN532 driver; Key A derivation from UID; `readCFSTag()`/`writeCFSTag()` |
 | **UIManager** | `src/ui/ui_manager.cpp` | Screen management, event handling, `currentSpool`, color picker, `updateDashboardFromSpool()` |
 | **Screens** | `src/ui/screens/screen_*.cpp` | Main (Inventory button), Library (4-column grid), Settings (Raw Log), Inventory, Spool Detail |
@@ -81,7 +81,7 @@ Fixed-length ASCII string (34+ chars) written to MIFARE Classic 1K via PN532:
 | 5-8 | 4 | Vendor ID (`0276` = Creality) |
 | 9-10 | 2 | Batch |
 | 11 | 1 | Separator (`1`) |
-| 12-16 | 5 | Material type, space-padded |
+| 12-16 | 5 | Material ID from `material_database.json` `base.id` (e.g. `01001` Hyper PLA; can be alphanumeric, `E1001`) |
 | 17 | 1 | Color prefix (`0`) |
 | 18-23 | 6 | Color hex RGB |
 | 24-27 | 4 | Length in mm (weight conversion: `len = 330 * weight_g / 1000`) |
@@ -106,7 +106,7 @@ JSON with `beep_enabled`, WiFi SSID. Managed by `ConfigManager`.
 - LVGL configuration in `include/lv_conf.h`
 - Custom board definition in `boards/matouch_s3_43.json`
 - ArduinoJson v7 used for JSON parsing (uses PSRAM when available)
-- Material type is 5 chars space-padded on RFID tag; trimmed for UI matching
+- The tag carries the 5-char material **ID** (`base.id`), not the type name. The display name/type is resolved against the material DB
 - CFS tag format: `docs/rfid/cfs-tag-write-design.md` (measured). `creality-k2plus-rfid-spec.md` is historical and inaccurate.
 
 ## Hardware Notes (MaTouch ESP32-S3 4.3")

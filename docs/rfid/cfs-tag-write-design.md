@@ -35,6 +35,17 @@ What the K2 actually uses is **sector 1 only**:
 - **Apr 2026 forum reports:** after a firmware update, the printer misidentified *genuine Creality* spools (Hyper PLA shown as PETG-CF). No cause has been found. This points at the printer's material database rather than the tag format. It matters to us because material IDs we write must exist in the *printer's* DB. Keep `material_database.json` synced from the printer (FW 1.1.5.5+ per-model path, PR #13).
 - The `donduce/K2-RFID_newer` fork (our `bcorner13` fork's parent) has had no updates since May 2025. Prefer DnG-Crafts as the reference.
 
+### 1b. `mitchsurp/K2-RFID-Flipper` (reviewed 2026-12-11)
+
+A Flipper Zero app ported from DnG-Crafts. It has one commit, was last pushed 2026-09-30, and has no license, so read it for reference only and don't copy its code. It is a second, independent implementation of the same format, and it confirms our crypto and sector-1 layout. It is not ground truth: nothing in it was measured against a printer.
+
+- **Agrees with us:** `U_KEY`, `D_KEY` and the key derivation are byte-identical (4-byte UID ×4 → AES-128-ECB with `U_KEY` → first 6 bytes). The sector-1 layout matches §2, including the ASCII `0` reserve padding. Its built-in self-test gives a derivation vector: UID `12 34 56 78` → key `F6 A0 67 16 FD 3C` (worth adding to our host tests). All 66 of its material IDs exist in our `material_database.json`, including letter-prefixed ones (`E1001` eSUN, `P1001`–`P1003` Polymaker). It also says to use two tags per spool (§6a).
+- **Sector 2 casing differs:** it writes the printer model as uppercase `K2` / `K1` / `HI`, space-padded, in blocks 8–10. DnG v37 writes lowercase. Neither shows the printer needs sector 2, so §7 Q4 is still open; reading blocks 8–10 of a genuine spool settles both the question and the casing.
+- **Extra weight step:** 600 g = length code `0198`. It's the same `330 × g / 1000` formula. We only write 250/500/750/1000 g (§7 Q5).
+- **Emulation:** the Flipper can present a spool to the CFS reader without a physical tag. That's a cheap way to answer §7 Q1 (padding) and Q5 (2 kg `0660`) without burning tags, if a Flipper is available.
+- **Don't copy its write path:** on a blank tag it writes access bits `FF 07 80 69` to block 7 without first checking the existing trailer, and it doesn't read the payload back to verify. Our §3 checks the access bits first and verifies by reading back.
+- **Its "Format" overwrites the trailer key without our check:** it zeroes blocks 4–6 and rewrites the sector-1 trailer back to `FF×6`. That's useful for reusing a tag, but our §3 rule (never write a trailer without confirming its access bits) would have to apply if we add something similar.
+
 ## 2. Payload
 
 These fields are already produced by `SpoolData::_generateSpooldataString()`:
