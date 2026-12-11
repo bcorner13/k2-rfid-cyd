@@ -24,6 +24,8 @@ struct FilamentProfile {
     std::vector<uint8_t> color_alphas; // parallel to colors: 0xFF opaque, 0x80 translucent, 0x00 clear
     uint16_t nozzle_temp;
     uint16_t bed_temp;
+    uint16_t nozzle_min = 0;   // nozzle_temperature_range_low, 0 = unknown
+    uint16_t nozzle_max = 0;   // nozzle_temperature_range_high
     uint32_t weight_g = 1000; // Default for new spools
 
     // Default constructor

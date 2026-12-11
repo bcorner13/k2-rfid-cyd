@@ -1,3 +1,4 @@
+#include <temp_text.h>
 #include <dropdown_match.h>
 #include <color_names.h>
 #include <ui/screens/screen_main.h>
@@ -164,6 +165,13 @@ void ScreenMain::init() {
     lv_obj_set_width(ddProduct, LV_PCT(100));
     lv_obj_set_style_text_font(ddProduct, &lv_font_montserrat_20, 0);
 
+    labelTemps = lv_label_create(rightPanel);
+    lv_label_set_text(labelTemps, "");
+    lv_obj_set_width(labelTemps, LV_PCT(100));
+    lv_label_set_long_mode(labelTemps, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(labelTemps, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(labelTemps, lv_color_hex(0x606060), 0);
+
     // Spool size: one toggle per size the tag can carry (cfs_weight.h). The K2 never writes the
     // amount back to the tag, so this is the original spool size, not what is left.
     {
@@ -304,6 +312,15 @@ void ScreenMain::update(const SpoolData& data) {
 
     lv_obj_set_style_bg_color(colorBlock, lv_color_hex(data.getColorHex()), 0);
     lv_obj_set_style_text_color(labelHexColor, contrasting_text_color(data.getColorHex()), 0);
+    {   // Temperatures of the selected profile (a tag read back resolves to the DB entry it names)
+        FilamentProfile p;
+        FilamentTemps t;
+        if (filamentDB.getProfileById(data.getProfileId().c_str(), p))
+            t = {p.nozzle_min, p.nozzle_max, p.nozzle_temp, p.bed_temp};
+        char temps[64];
+        formatTempsLong(t, temps, sizeof(temps));
+        lv_label_set_text(labelTemps, temps);
+    }
     {   // "Dark Green\n#212721" from the product's own colour names, else "~Red\n#E00000"
         const String name = filamentDB.productColorName(data.getProfileId().c_str(), data.getColorHex());
         char label[64];

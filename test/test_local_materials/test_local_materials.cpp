@@ -83,6 +83,11 @@ void test_bundled_hatchbox_entry() {
     TEST_ASSERT_EQUAL_STRING("00003", b["tagId"]);
     TEST_ASSERT_EQUAL_STRING("#B87333", b["colors"][0]);
     TEST_ASSERT_EQUAL_STRING("Copper", b["mixColorInfoList"][0]["colorEn"]);
+    JsonObject kv = list(db)[1]["kvParam"];   // Hatchbox spec 230-260 °C; bed from the Creality Print preset
+    TEST_ASSERT_EQUAL_STRING("230", kv["nozzle_temperature_range_low"]);
+    TEST_ASSERT_EQUAL_STRING("260", kv["nozzle_temperature_range_high"]);
+    TEST_ASSERT_EQUAL_STRING("250", kv["nozzle_temperature"]);
+    TEST_ASSERT_EQUAL_STRING("70", kv["hot_plate_temp"]);
 }
 
 int main(int, char**) {

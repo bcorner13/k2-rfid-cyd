@@ -1,3 +1,4 @@
+#include <temp_text.h>
 #include <ui/screens/screen_library.h> // Updated include path
 #include <filament_db.h> // Updated include path
 #include <Arduino.h>
@@ -167,6 +168,18 @@ void ScreenLibrary::populate()
         lv_obj_set_width(labelBrand, LV_PCT(100));
         lv_obj_set_style_text_color(labelBrand, lv_color_hex(0xEEEEEE), 0);
         lv_obj_set_style_text_font(labelBrand, &lv_font_montserrat_12, 0);
+
+        /* Temperatures (third row, smaller): "230-260° • bed 70°" */
+        char temps[40];
+        const FilamentTemps t{filaments[i].nozzle_min, filaments[i].nozzle_max,
+                              filaments[i].nozzle_temp, filaments[i].bed_temp};
+        formatTempsShort(t, temps, sizeof(temps));
+        lv_obj_t* labelTemps = lv_label_create(text_cont);
+        lv_label_set_text(labelTemps, temps);
+        lv_label_set_long_mode(labelTemps, LV_LABEL_LONG_DOT);
+        lv_obj_set_width(labelTemps, LV_PCT(100));
+        lv_obj_set_style_text_color(labelTemps, lv_color_hex(0xCCCCCC), 0);
+        lv_obj_set_style_text_font(labelTemps, &lv_font_montserrat_12, 0);
     }
 }
 

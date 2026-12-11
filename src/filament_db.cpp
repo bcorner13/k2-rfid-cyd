@@ -11,6 +11,7 @@
 #include <sd_storage.h>
 #include <local_materials.h>
 #include <bundled_local_materials.h>
+#include <temp_text.h>
 
 FilamentDB filamentDB;
 
@@ -82,6 +83,8 @@ bool FilamentDB::loadDatabase() {
     JsonObject fKv = filter["result"]["list"][0]["kvParam"].to<JsonObject>();
     fKv["nozzle_temperature"] = true;
     fKv["hot_plate_temp"] = true;
+    fKv["nozzle_temperature_range_low"] = true;
+    fKv["nozzle_temperature_range_high"] = true;
 
     /* ----------------------------------------------------
        Temporarily remove task from WDT
@@ -112,6 +115,7 @@ bool FilamentDB::loadDatabase() {
 
     if (!doc["result"]["list"].isNull()) {
         // Brands Creality doesn't catalogue (Hatchbox, ...). Compiled in, so Update DB never touches them.
+        // They are appended after deserialization, so they bypass the filter: that is why base.tagId survives.
         LocalMergeStats lst;
         if (appendLocalMaterials(doc, BUNDLED_LOCAL_MATERIALS, lst))
             Serial.printf("Local materials: %u added, %u id clashes, %u bad tagId skipped\n",
@@ -175,13 +179,11 @@ bool FilamentDB::loadDatabase() {
             profile.color_hex  = 0xFFFFFF;
         }
 
-        profile.nozzle_temp =
-            kv["nozzle_temperature"].is<uint16_t>()
-                ? kv["nozzle_temperature"].as<uint16_t>() : 0;
-
-        profile.bed_temp =
-            kv["hot_plate_temp"].is<uint16_t>()
-                ? kv["hot_plate_temp"].as<uint16_t>() : 0;
+        // Stored as strings ("250"); is<uint16_t>() rejected those, so every entry used to load 0.
+        profile.nozzle_temp = parseTemp(kv["nozzle_temperature"]);
+        profile.bed_temp    = parseTemp(kv["hot_plate_temp"]);
+        profile.nozzle_min  = parseTemp(kv["nozzle_temperature_range_low"]);
+        profile.nozzle_max  = parseTemp(kv["nozzle_temperature_range_high"]);
 
         cache.push_back(profile);
         yield();

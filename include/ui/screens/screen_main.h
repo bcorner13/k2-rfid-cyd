@@ -24,6 +24,7 @@ public:
     lv_obj_t* ddBrand;
     lv_obj_t* ddType;
     lv_obj_t* ddProduct;        /* products for the selected brand + type */
+    lv_obj_t* labelTemps;       /* "Nozzle 230-260°C (250) • Bed 70°C" for the selected profile */
     lv_obj_t* colorBlock;       /* colored block, tap opens color picker */
     lv_obj_t* labelHexColor;    /* hex/name label inside colorBlock */
 
