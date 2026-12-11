@@ -34,12 +34,13 @@ inline uint16_t parseTemp(JsonVariantConst v) {
 }
 
 namespace temp_text_detail {
-/// "230-260", or "250" when the range is a single value or only one end is known. "" if nothing.
+/// "230-260" when both ends are known and differ; otherwise one value: the nozzle temperature if known,
+/// else whichever end is known (a lone max is not a setpoint: eSUN PETG-CF has high 270, nozzle 255). "" if nothing.
 inline void range(const FilamentTemps& t, char* out, size_t n) {
     const uint16_t lo = t.nozzleMin, hi = t.nozzleMax;
     if (lo && hi && lo != hi) snprintf(out, n, "%u-%u", lo, hi);
-    else if (lo || hi)        snprintf(out, n, "%u", lo ? lo : hi);
     else if (t.nozzle)        snprintf(out, n, "%u", t.nozzle);
+    else if (lo || hi)        snprintf(out, n, "%u", lo ? lo : hi);
     else                      out[0] = '\0';
 }
 /// The nozzle value is shown in brackets only when a distinct range is shown beside it.
