@@ -1,6 +1,6 @@
 # Battery fuel gauge (MAX17048): spec
 
-Status: **parts ordered 2026-11-22. Driver written on `feat/battery-gauge`; builds, and host tests pass. Not yet run on hardware.**
+Status: **working on hardware since 2026-12-11** (Adafruit 5580; read 4 %, red icon, on a near-empty cell). Driver on `feat/battery-gauge`.
 
 ## Why
 
@@ -10,16 +10,15 @@ The MaTouch V3.1 charges the 1S 3.7 V LiPo on-board but exposes no state of char
 
 | Part | Role |
 |---|---|
-| Newfame MAX17048 breakout (clone of Adafruit #5580 layout) | Fuel gauge: 2× JST-PH battery pass-through, 2× Qwiic/STEMMA QT, pins VIN/GND/SCL/SDA/INT/QSTRT |
-| SparkFun Qwiic ↔ Grove adapter, 100 mm | Board Mabee I2C port → gauge |
-| Hiteuoms Qwiic kit (includes 2× Qwiic → female Dupont, 15 cm) | Gauge → PN532 4-pin header |
+| **Adafruit MAX17048 breakout (#5580)** | Fuel gauge: 2× JST-PH battery pass-through, 2× STEMMA QT (JST SH 4-pin), pins VIN/GND/SCL/SDA/INT/QSTRT. Buy the genuine part: a Newfame clone never answered on I2C and was returned (2026-11-28). |
+| **4-pin JST PH to JST SH cable** (Adafruit: "STEMMA to STEMMA QT") | I2C between the PN532 and the gauge: PH end at the PN532, SH end in the gauge's STEMMA QT socket. |
 | **JST-PH 2.0 2-pin plug leads ×2** (or a plug-to-plug cable), plus the power switch | Gauge BAT B → MaTouch battery socket. **Not ordered with the first batch.** The battery's own plug is PH 2.0 (clicks into the gauge, 2026-11-27). |
 
 On arrival, check the chip marking reads **17048**, not 17043. The 17043 has no CRATE register, so it can't report a charge rate.
 
 ## Wiring
 
-As built 2026-11-27: I2C is a hand-made Y harness, not the daisy chain originally planned (the SparkFun cable and Qwiic→Dupont leads went unused). The MaTouch has 1 Mabee I2C + 1 Mabee GPIO port (Makerfabs spec), so the second socket is GPIO and can't take the gauge.
+I2C: PN532 ↔ gauge uses the JST PH → JST SH cable above (2026-12-11). The first build (2026-11-27) used the hand-made Y harness drawn below instead; a SparkFun Qwiic ↔ Grove cable and Qwiic → Dupont leads were bought for it and never used, so they are no longer listed. The MaTouch has 1 Mabee I2C + 1 Mabee GPIO port (Makerfabs spec), so the second socket is GPIO and can't take the gauge.
 
 ```
 Battery ──PH 2.0──▶ gauge BAT A
