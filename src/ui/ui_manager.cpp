@@ -1,3 +1,4 @@
+#include <select_status.h>
 #include <color_names.h>
 #include <esp_task_wdt.h>
 #include <ui/ui_manager.h>
@@ -82,10 +83,9 @@ void UIManager::selectMaterial(const char* brand, const char* type, bool brandCh
     sd.setColor(currentSpool.getColorHex());      // keep the user's color and weight
     sd.setWeight(currentSpool.getWeight());
     updateDashboardFromSpool(sd);
-    char msg[64];
-    if (match) snprintf(msg, sizeof(msg), "Selected %s", pick->name.c_str());
-    else       snprintf(msg, sizeof(msg), "No %s %s in DB - using %s", brand, type, pick->name.c_str());
-    screenMain.setWriteStatus(msg, match != nullptr, match != nullptr);
+    char msg[96];
+    const bool warn = selectionStatus(match != nullptr, brandChanged, brand, type, pick->name.c_str(), msg, sizeof(msg));
+    screenMain.setWriteStatus(msg, false, !warn);   // neutral grey, or red for a real miss
 }
 
 void UIManager::onTagForWrite() {
