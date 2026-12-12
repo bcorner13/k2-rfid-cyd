@@ -23,6 +23,10 @@ pio test -e native               # Host unit tests for pure logic (Spoolman pars
 
 Build requires C++17. Full builds may take 2+ minutes due to linking. The board has two USB-C ports — use the **UART** port for upload/monitor.
 
+## Git workflow
+
+**Gitflow, enforced by CI.** Feature branches start from `develop` and return to `develop` by PR. `main` takes PRs from `develop` only (`.github/workflows/restrict-main-source.yml` plus branch protection, check `check-source-branch`). `develop` and `main` don't allow force-pushes. Never stack a feature on another feature branch, never push to `main`, and run the secrets / LAN-details scan as its own step before any push.
+
 ## Environment / access
 
 **This repo is public. Never commit IPs, hostnames, MAC addresses, serial-port paths or login details.** This install's specifics live in **`CLAUDE.local.md`** (gitignored, loaded automatically). Read it before touching the printer, Spoolman or the board. Setup steps for a new install, plus a template for that file: **`docs/setup.md`**.
