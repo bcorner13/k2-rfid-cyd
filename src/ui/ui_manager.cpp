@@ -1,3 +1,7 @@
+#include <ui/screens/screen_address_edit.h>
+#include <config_manager.h>
+#include <select_status.h>
+#include <color_names.h>
 #include <esp_task_wdt.h>
 #include <ui/ui_manager.h>
 #include <ui/color_palette.h>
@@ -5,6 +9,11 @@
 #include <config_manager.h>
 #include <network_manager.h>
 #include <rfid_driver.h>
+#include <spoolman_client.h>
+#include <sd_storage.h>
+#include <spoolman_sync.h>
+#include <sync_status_text.h>
+#include <time.h>
 #include <system_state.h>
 #include <inventory_manager.h>
 #include <feedback.h>
@@ -20,6 +29,110 @@
 #include <ui/screens/screen_wifi.h>
 
 UIManager ui;
+
+// --- CFS tag write (docs/rfid/cfs-tag-write-design.md) ---
+
+static constexpr uint32_t WRITE_ARM_TIMEOUT_MS = 30000;
+static bool     s_writeAllowOverwrite = false;
+static uint32_t s_writeArmedMs = 0;
+
+static void overwrite_confirm_cb(lv_event_t* e) {
+    ui.writeConfirmPending = false;
+    lv_obj_t* btn = (lv_obj_t*)lv_event_get_target(e);
+    bool confirmed = (bool)(uintptr_t)lv_event_get_user_data(e);
+    lv_msgbox_close(lv_obj_get_parent(lv_obj_get_parent(btn)));   // button -> footer -> msgbox
+    if (confirmed) ui.armWrite(true);
+    else ui.cancelWrite("Write cancelled");
+}
+
+void UIManager::armWrite(bool allowOverwrite) {
+    if (currentSpool.getMaterialId().length() != 5) {
+        screenMain.setWriteStatus("Pick a filament first", false, false);
+        return;
+    }
+    writeArmed = true;
+    s_writeAllowOverwrite = allowOverwrite;
+    s_writeArmedMs = millis();
+    screenMain.setWriteStatus(allowOverwrite ? "Lift and place the tag again" : "Place tag to write...", true, true);
+}
+
+void UIManager::cancelWrite(const char* why) {
+    writeArmed = false;
+    screenMain.setWriteStatus(why);
+}
+
+void UIManager::writeTick() {
+    if (writeArmed && millis() - s_writeArmedMs > WRITE_ARM_TIMEOUT_MS) cancelWrite("Write cancelled (timeout)");
+}
+
+void UIManager::selectMaterial(const char* brand, const char* type, bool brandChanged, const char* product) {
+    const FilamentProfile* match = nullptr;      // brand + type
+    const FilamentProfile* brandAny = nullptr;   // brand, any type
+    const FilamentProfile* generic = nullptr;    // Generic + type
+    for (const auto& p : filamentDB.getCache()) {
+        if (p.brand == brand) {
+            if (!brandAny) brandAny = &p;
+            if (!match && p.material_type == type && (!product || p.name == product)) match = &p;
+        }
+        if (!generic && p.brand == "Generic" && p.material_type == type) generic = &p;
+    }
+    const FilamentProfile* pick = match ? match : (brandChanged ? brandAny : generic);
+    if (!pick) {
+        screenMain.setWriteStatus("No profile for that material", false, false);
+        return;
+    }
+    SpoolData sd(*pick);
+    sd.setColor(currentSpool.getColorHex());      // keep the user's color and weight
+    sd.setWeight(currentSpool.getWeight());
+    updateDashboardFromSpool(sd);
+    char msg[96];
+    const bool warn = selectionStatus(match != nullptr, brandChanged, brand, type, pick->name.c_str(), msg, sizeof(msg));
+    screenMain.setWriteStatus(msg, false, !warn);   // neutral grey, or red for a real miss
+}
+
+void UIManager::onTagForWrite() {
+    writeArmed = false;
+    clearSpoolmanInfo();   // the write changes the tag, so its old record no longer applies
+    sysState.handleEvent(SystemEvent::WRITE_REQUEST);
+    updateButtonStates();
+    screenMain.setWriteStatus("Writing...");
+    lv_refr_now(NULL);   // the write blocks the UI loop; show the status first
+
+    SpoolData existing;
+    CfsWriteResult r = rfid.writeCFSTag(currentSpool, s_writeAllowOverwrite, &existing);
+    Serial.printf("UI: CFS write -> %s\n", cfsWriteResultText(r));
+
+    if (r == CfsWriteResult::OK) {
+        screenMain.setWriteStatus(cfsWriteResultText(r), true, false);
+        sysState.handleEvent(SystemEvent::OPERATION_SUCCESS);   // WRITING -> VERIFYING
+        sysState.handleEvent(SystemEvent::OPERATION_SUCCESS);   // VERIFYING -> IDLE (verified inside writeCFSTag)
+        feedback.writeSuccess();
+    } else if (r == CfsWriteResult::NEEDS_CONFIRM) {
+        sysState.handleEvent(SystemEvent::USER_DISMISS);        // WRITING -> IDLE; nothing written
+        screenMain.setWriteStatus(cfsWriteResultText(r), false, true);
+        // e.g. "Creality CR-Silk\nColor #000000  -  1000 g"
+        const std::string name = existing.getDisplayName().empty()
+            ? ("Material " + existing.getMaterialId()) : (existing.getBrand() + " " + existing.getDisplayName());
+        String cname = filamentDB.productColorName(existing.getMaterialId().c_str(), existing.getColorHex());
+        if (cname.isEmpty()) cname = String("~") + nearestColorName(existing.getColorHex());
+        char msg[192];
+        snprintf(msg, sizeof(msg), "This tag already holds:\n\n%s\n%s (%s)  -  %u g\n\nReplace it with the selected filament?",
+                 name.c_str(), cname.c_str(), existing.getColorName().c_str(), existing.getWeight());
+        writeConfirmPending = true;
+        lv_obj_t* mbox = lv_msgbox_create(NULL);
+        lv_msgbox_add_title(mbox, "Overwrite tag?");
+        lv_msgbox_add_text(mbox, msg);
+        lv_obj_t* yes = lv_msgbox_add_footer_button(mbox, "Overwrite");
+        lv_obj_t* no  = lv_msgbox_add_footer_button(mbox, "Cancel");
+        lv_obj_add_event_cb(yes, overwrite_confirm_cb, LV_EVENT_CLICKED, (void*)(uintptr_t)true);
+        lv_obj_add_event_cb(no,  overwrite_confirm_cb, LV_EVENT_CLICKED, (void*)(uintptr_t)false);
+    } else {
+        screenMain.setWriteStatus(cfsWriteResultText(r), false, false);
+        sysState.handleEvent(SystemEvent::OPERATION_FAILED);
+        feedback.operationFailed();
+    }
+    updateButtonStates();
+}
 
 UIManager::UIManager() {
 
@@ -56,10 +169,14 @@ void UIManager::init() {
     lv_obj_add_event_cb(screenMain.labelWriteStatus, event_handler, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(screenMain.btnSettings, event_handler, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(screenMain.btnLibrary, event_handler, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(screenMain.btnLibrary, event_handler, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(screenMain.btnInventory, event_handler, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(screenMain.btnWrite, event_handler, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_event_cb(screenMain.btnReadRfid, event_handler, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_event_cb(screenMain.colorBlock, event_handler, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_event_cb(screenMain.sliderWeight, event_handler, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(screenMain.colorBlock, event_handler, LV_EVENT_CLICKED, NULL);   // dropped in fb35184
+    lv_obj_add_event_cb(screenMain.btnmWeight, event_handler, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(screenMain.ddBrand, event_handler, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(screenMain.ddType, event_handler, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(screenMain.ddProduct, event_handler, LV_EVENT_VALUE_CHANGED, NULL);
 
     lv_obj_add_event_cb(screenSettings.btnBack, event_handler, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(screenSettings.btnAbout, event_handler, LV_EVENT_CLICKED, NULL);
@@ -69,13 +186,13 @@ void UIManager::init() {
     lv_obj_add_event_cb(screenSettings.btnResetWifi, event_handler, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(screenSettings.btnRestart, event_handler, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(screenSettings.btnRfidRaw, event_handler, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(screenSettings.btnEditSpoolman, event_handler, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(screenSettings.btnEditPrinter, event_handler, LV_EVENT_CLICKED, NULL);
 
     lv_obj_add_event_cb(screenAbout.btnBack, event_handler, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(screenRfidRaw.btnBack, event_handler, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(screenLibrary.btnBack, event_handler, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(screenInventory.btnBack, event_handler, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_event_cb(screenInventory.btnScanTag, event_handler, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_event_cb(screenInventory.btnAddCustom, event_handler, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(screenWifi.btnBack, event_handler, LV_EVENT_CLICKED, NULL);
 
     // Spool detail + custom entry event handlers registered lazily in
@@ -84,9 +201,14 @@ void UIManager::init() {
     createColorPicker();
     createOverlay();
 
-    FilamentProfile defaultProfile("0", "Generic", "Generic PLA", "PLA", 0xFFFFFF, "#FFFFFF", 210, 60);
-    SpoolData defaultSpool(defaultProfile);
-    updateDashboardFromSpool(defaultSpool);
+    // Default to the real DB Generic PLA so the dashboard carries a valid material ID
+    // ("00001"); the old placeholder had id "0" and every Write failed with no material.
+    FilamentProfile defaultProfile;
+    if (filamentDB.getProfileById("00001", defaultProfile)) {
+        updateDashboardFromSpool(SpoolData(defaultProfile));
+    } else {
+        screenMain.setWriteStatus("Pick a filament", false, true);
+    }
 
     showMainScreen();
     updateButtonStates(); // 🟢 Ensure icons are active on boot
@@ -120,11 +242,12 @@ void UIManager::updateButtonStates() {
     };
 
     // Main screen: operation buttons disabled when busy
-    setEnabled(screenMain.btnReadRfid, !busy);
+    setEnabled(screenMain.btnInventory, !busy);
     setEnabled(screenMain.btnWrite, !busy);
     setEnabled(screenMain.btnLibrary, !busy);
     setEnabled(screenMain.colorBlock, !busy);
-    setEnabled(screenMain.sliderWeight, !busy);
+    setEnabled(screenMain.btnmWeight, !busy);
+    setEnabled(screenMain.ddProduct, !busy);
     // Settings button always active (navigation only)
 
     // Settings screen: operation buttons disabled when busy
@@ -134,18 +257,8 @@ void UIManager::updateButtonStates() {
     setEnabled(screenSettings.btnRestart, !busy);
     // Back, About, Beep toggle always active
 
-    // Inventory screen: Scan/Add disabled when busy, Back always active
-    setEnabled(screenInventory.btnScanTag, !busy);
-    setEnabled(screenInventory.btnAddCustom, !busy);
-
-    // Spool detail: action buttons disabled when busy (only if lazily initialized)
-    if (screenSpoolDetail.btnUpdateWeight) {
-        setEnabled(screenSpoolDetail.btnUpdateWeight, !busy);
-        setEnabled(screenSpoolDetail.btnWriteTag, !busy);
-        setEnabled(screenSpoolDetail.btnUnlinkTag, !busy);
-        setEnabled(screenSpoolDetail.btnArchive, !busy);
-        setEnabled(screenSpoolDetail.btnDelete, !busy);
-    }
+    // Spool detail: Write disabled when busy (only once lazily created)
+    if (screenSpoolDetail.btnWriteTag) setEnabled(screenSpoolDetail.btnWriteTag, !busy);
 }
 
 // ---------------------------------------------------------------------------
@@ -171,15 +284,18 @@ void UIManager::event_handler(lv_event_t* e) {
         if (obj == ui.screenSettings.btnBack) { ui.showMainScreen(); return; }
         if (obj == ui.screenSettings.btnAbout) { ui.showAboutScreen(); return; }
         if (obj == ui.screenSettings.btnRfidRaw) { ui.showRfidRawScreen(); return; }
+        if (obj == ui.screenSettings.btnEditSpoolman) { screenAddressEdit.open(true); return; }
+        if (obj == ui.screenSettings.btnEditPrinter) { screenAddressEdit.open(false); return; }
         if (obj == ui.screenAbout.btnBack) { ui.showSettingsScreen(); return; }
         if (obj == ui.screenRfidRaw.btnBack) { ui.showSettingsScreen(); return; }
         if (obj == ui.screenInventory.btnBack) { ui.showMainScreen(); return; }
         if (obj == ui.screenSpoolDetail.btnBack) { ui.showInventoryScreen(); return; }
         if (obj == ui.screenCustomEntry.btnCancel) { ui.showInventoryScreen(); return; }
         if (obj == ui.screenWifi.btnBack) {
-            // Re-enable watchdog when leaving setup
+            // Leaving setup: shut the access point down, then re-enable the watchdog
+            network.stopConfigPortal();
             esp_task_wdt_add(NULL);
-            
+
             sysState.handleEvent(SystemEvent::USER_DISMISS);
             ui.showSettingsScreen();
             return;
@@ -191,144 +307,21 @@ void UIManager::event_handler(lv_event_t* e) {
             return;
         }
 
-        if (obj == ui.screenMain.btnReadRfid) {
-            Serial.println("UI: Read RFID triggered");
-            sysState.handleEvent(SystemEvent::READ_REQUEST);
-            ui.screenMain.setWriteStatus("Reading...");
-            ui.updateButtonStates();
-
-            SpoolData readSpool;
-            if (rfid.readCFSTag(readSpool)) {
-                Serial.println("UI: Read RFID Success");
-                ui.updateDashboardFromSpool(readSpool);
-                ui.screenMain.setWriteStatus("Read OK", true, false);
-                sysState.handleEvent(SystemEvent::OPERATION_SUCCESS);
-                feedback.readSuccess();
-            } else {
-                Serial.println("UI: Read RFID Failed (No Tag)");
-                ui.screenMain.setWriteStatus("No tag / Read failed", false, false);
-                sysState.handleEvent(SystemEvent::OPERATION_FAILED);
-                feedback.operationFailed();
-            }
-            ui.updateButtonStates(); // 🟢 Crucial: Refresh buttons after op finished
+        if (obj == ui.screenMain.btnInventory) {
+            ui.showInventoryScreen();
+            return;
         }
-        else if (obj == ui.screenMain.btnWrite) {
-            Serial.println("UI: Write RFID triggered");
-            sysState.handleEvent(SystemEvent::WRITE_REQUEST);
-            ui.screenMain.setWriteStatus("Writing...");
-            ui.updateButtonStates();
 
-            if (rfid.writeCFSTag(ui.currentSpool)) {
-                Serial.println("UI: Write RFID Success");
-                ui.screenMain.setWriteStatus("Write OK", true, false);
-                sysState.handleEvent(SystemEvent::OPERATION_SUCCESS);
-                feedback.writeSuccess();
-            } else {
-                Serial.println("UI: Write RFID Failed");
-                ui.screenMain.setWriteStatus("Write failed", false, false);
-                sysState.handleEvent(SystemEvent::OPERATION_FAILED);
-                feedback.operationFailed();
-            }
-            ui.updateButtonStates(); // 🟢 Refresh buttons after op finished
+        if (obj == ui.screenMain.btnWrite) {
+            Serial.println("UI: Write RFID triggered");
+            if (ui.writeArmed) ui.cancelWrite("Write cancelled");   // second press disarms
+            else ui.armWrite(false);
         }
         else if (obj == ui.screenMain.btnLibrary) {
             ui.showFilamentLibrary();
         }
-        else if (obj == ui.screenInventory.btnScanTag) {
-            sysState.handleEvent(SystemEvent::SCAN_REQUEST);
-            ui.updateButtonStates();
-
-            TagData tag;
-            if (rfid.readTag(tag)) {
-                feedback.tagDetected();
-                String uid = tag.formatUID();
-                const SpoolRecord* existing = inventory.getSpoolByUID(uid);
-                if (existing) {
-                    // Known spool — reconcile weight
-                    auto reconcile = RFIDDriver::reconcileWeight(
-                        tag.remaining_weight_g, existing->current_weight_g);
-                    if (!reconcile.in_sync) {
-                        Serial.printf("Weight mismatch: tag=%ug inv=%ug\n",
-                                      reconcile.tag_weight_g, reconcile.inventory_weight_g);
-                        // Update inventory with tag weight (tag is source of truth)
-                        inventory.updateWeight(existing->spool_id, reconcile.tag_weight_g);
-                    }
-                    sysState.handleEvent(SystemEvent::OPERATION_SUCCESS);
-                    ui.updateButtonStates();
-                    ui.showSpoolDetail(existing->spool_id);
-                    return;
-                }
-                sysState.handleEvent(SystemEvent::OPERATION_SUCCESS);
-            } else {
-                sysState.handleEvent(SystemEvent::OPERATION_FAILED);
-                feedback.operationFailed();
-            }
-            ui.updateButtonStates();
-            ui.screenInventory.populate();
-        }
-        else if (obj == ui.screenInventory.btnAddCustom) {
-            ui.showCustomEntry();
-        }
-        else if (obj == ui.screenSpoolDetail.btnWeightCancel) {
-            // Close modal (no busy guard needed)
-            lv_obj_add_flag(ui.screenSpoolDetail.modalWeight, LV_OBJ_FLAG_HIDDEN);
-        }
-        else if (obj == ui.screenSpoolDetail.btnUpdateWeight) {
-            // Show weight input modal
-            lv_obj_clear_flag(ui.screenSpoolDetail.modalWeight, LV_OBJ_FLAG_HIDDEN);
-        }
-        else if (obj == ui.screenSpoolDetail.btnWeightOk) {
-            // Save weight from spinbox
-            int32_t newWeight = lv_spinbox_get_value(ui.screenSpoolDetail.spinboxWeight);
-            inventory.updateWeight(ui.screenSpoolDetail.currentSpoolId, (uint32_t)newWeight);
-            lv_obj_add_flag(ui.screenSpoolDetail.modalWeight, LV_OBJ_FLAG_HIDDEN);
-            // Refresh the detail screen
-            ui.screenSpoolDetail.loadSpool(ui.screenSpoolDetail.currentSpoolId);
-            feedback.spoolSaved();
-            Serial.printf("Weight updated: %s → %dg\n",
-                          ui.screenSpoolDetail.currentSpoolId.c_str(), (int)newWeight);
-        }
         else if (obj == ui.screenSpoolDetail.btnWriteTag) {
-            const SpoolRecord* rec = inventory.getSpoolById(ui.screenSpoolDetail.currentSpoolId);
-            if (!rec) return;
-
-            sysState.handleEvent(SystemEvent::WRITE_REQUEST);
-            ui.updateButtonStates();
-
-            // Build SpoolData from SpoolRecord for CFS tag write
-            SpoolData writeData;
-            writeData.setType(rec->material_type.c_str());
-            writeData.setColor(strtoul(rec->color_hex.c_str(), nullptr, 16));
-            writeData.setWeight(rec->current_weight_g);
-
-            if (rfid.writeCFSTag(writeData)) {
-                sysState.handleEvent(SystemEvent::OPERATION_SUCCESS);
-                feedback.writeSuccess();
-                Serial.printf("Tag written for spool %s\n", rec->spool_id.c_str());
-            } else {
-                sysState.handleEvent(SystemEvent::OPERATION_FAILED);
-                feedback.operationFailed();
-                Serial.println("Tag write failed");
-            }
-            ui.updateButtonStates();
-        }
-        else if (obj == ui.screenSpoolDetail.btnUnlinkTag) {
-            inventory.unlinkTag(ui.screenSpoolDetail.currentSpoolId);
-            ui.screenSpoolDetail.loadSpool(ui.screenSpoolDetail.currentSpoolId);
-            Serial.printf("Tag unlinked from spool %s\n",
-                          ui.screenSpoolDetail.currentSpoolId.c_str());
-        }
-        else if (obj == ui.screenSpoolDetail.btnArchive) {
-            String id = ui.screenSpoolDetail.currentSpoolId;
-            inventory.archiveSpool(id);
-            Serial.printf("Spool archived: %s\n", id.c_str());
-            ui.showInventoryScreen();
-        }
-        else if (obj == ui.screenSpoolDetail.btnDelete) {
-            String id = ui.screenSpoolDetail.currentSpoolId;
-            inventory.deleteSpool(id);
-            Serial.printf("Spool deleted: %s\n", id.c_str());
-            ui.showInventoryScreen();
+            Serial.printf("UI: write tag for spool %d (Task 6)\n", ui.screenSpoolDetail.currentSpoolId);
         }
         else if (obj == ui.screenCustomEntry.btnPrev) {
             if (ui.screenCustomEntry.currentStep > 0)
@@ -378,15 +371,13 @@ void UIManager::event_handler(lv_event_t* e) {
             Serial.printf("Custom spool created: %s\n", newId.c_str());
             feedback.spoolSaved();
 
-            if (obj == ui.screenCustomEntry.btnSaveWrite) {
-                // Navigate to spool detail for tag writing
-                ui.showSpoolDetail(newId);
-            } else {
-                ui.showInventoryScreen();
-            }
+            ui.showInventoryScreen();   // custom entry is retired with inventory.json (plan Task 10)
         }
         else if (obj == ui.screenMain.colorBlock) {
             ui.showColorPicker();
+        }
+        else if (obj == ui.screenSettings.btnUpdateDB && config.data.printer_ip.isEmpty()) {
+            ui.screenSettings.setConnectionsNote("Set the printer address first (Printer - Edit)", 0xC62828);
         }
         else if (obj == ui.screenSettings.btnUpdateDB) {
             sysState.handleEvent(SystemEvent::DB_UPDATE_REQUEST);
@@ -430,11 +421,7 @@ void UIManager::event_handler(lv_event_t* e) {
                 invRow = lv_obj_get_parent(invRow);
             }
             if (invRow && lv_obj_get_parent(invRow) == ui.screenInventory.list) {
-                size_t idx = (size_t)lv_obj_get_user_data(invRow);
-                auto active = inventory.getAllActive();
-                if (idx < active.size()) {
-                    ui.showSpoolDetail(active[idx]->spool_id);
-                }
+                ui.showSpoolDetail((int)(intptr_t)lv_obj_get_user_data(invRow));
                 return;
             }
 
@@ -455,11 +442,26 @@ void UIManager::event_handler(lv_event_t* e) {
         }
     }
     else if (code == LV_EVENT_VALUE_CHANGED) {
-        if (obj == ui.screenMain.sliderWeight) {
-            if (isSystemBusy()) return;  // P1.9: guard slider too
-            int weight = lv_slider_get_value(obj);
-            ui.currentSpool.setWeight(weight);
-            lv_label_set_text_fmt(ui.screenMain.labelWeight, "%dg", weight);
+        if (obj == ui.screenMain.btnmWeight) {
+            if (isSystemBusy()) return;  // P1.9: guard size buttons too
+            uint32_t idx = lv_buttonmatrix_get_selected_button(obj);
+            if (idx >= cfs::kWeightStepCount) return;
+            ui.currentSpool.setWeight(cfs::kWeightSteps[idx].grams);
+        }
+        else if (obj == ui.screenMain.ddBrand || obj == ui.screenMain.ddType) {
+            if (isSystemBusy()) return;
+            char brand[48], type[24];
+            lv_dropdown_get_selected_str(ui.screenMain.ddBrand, brand, sizeof(brand));
+            lv_dropdown_get_selected_str(ui.screenMain.ddType, type, sizeof(type));
+            ui.selectMaterial(brand, type, obj == ui.screenMain.ddBrand);
+        }
+        else if (obj == ui.screenMain.ddProduct) {
+            if (isSystemBusy()) return;
+            char brand[48], type[24], product[96];
+            lv_dropdown_get_selected_str(ui.screenMain.ddBrand, brand, sizeof(brand));
+            lv_dropdown_get_selected_str(ui.screenMain.ddType, type, sizeof(type));
+            lv_dropdown_get_selected_str(ui.screenMain.ddProduct, product, sizeof(product));
+            if (strcmp(product, "-") != 0) ui.selectMaterial(brand, type, false, product);
         }
         else if (obj == ui.screenSettings.swBeep) {
             config.data.beep_enabled = lv_obj_has_state(obj, LV_STATE_CHECKED);
@@ -472,16 +474,32 @@ void UIManager::showMainScreen() {
     updateDashboardFromSpool(currentSpool);
     // Don't clear the status label when in ERROR — preserve the error message
     // so the user can see it and tap to dismiss.
-    if (sysState.getCurrentState() != SystemState::ERROR) {
+    if (writeArmed) {
+        screenMain.setWriteStatus(s_writeAllowOverwrite ? "Lift and place the tag again" : "Place tag to write...", true, true);
+    } else if (sysState.getCurrentState() != SystemState::ERROR) {
         screenMain.setWriteStatus("Ready");
     }
     screenMain.show();
     updateButtonStates();  // P1.9: sync button states on screen transition
 }
 
-void UIManager::showSettingsScreen() {
+void UIManager::showSettingsScreen(const char* note) {
+    refreshConnections();
+    if (note) screenSettings.setConnectionsNote(note, strstr(note, "failed") ? 0xC62828 : 0x606060);
     screenSettings.show();
     updateButtonStates();  // P1.9
+}
+
+void UIManager::refreshConnections() {
+    char status[64];
+    syncStatusText(status, sizeof(status));
+    uint32_t dot = 0;
+    switch (spoolmanSync.state()) {
+        case SyncState::Online:  dot = 0x2E7D32; break;
+        case SyncState::Offline: dot = 0xC62828; break;
+        default: break;
+    }
+    screenSettings.refreshConnections(config.data.spoolman_url.c_str(), status, dot, config.data.printer_ip.c_str());
 }
 
 void UIManager::showAboutScreen() {
@@ -492,19 +510,31 @@ void UIManager::showRfidRawScreen() {
     screenRfidRaw.show();
 }
 
-void UIManager::showSpoolDetail(const String& spool_id) {
+void UIManager::syncStatusText(char* out, size_t n) {
+    formatSyncStatus(sdStorage.available() ? spoolmanSync.state() : SyncState::NoStore,
+                     spoolmanSync.lastPullEpoch(), spoolmanSync.lastPullMillis(), millis(),
+                     (int64_t)time(nullptr), out, n);
+}
+
+void UIManager::showSpoolDetail(int spoolId) {
     static bool eventsRegistered = false;
-    screenSpoolDetail.loadSpool(spool_id);
+    SpoolRow row;
+    bool found = false;
+    {
+        StoreGuard g;
+        found = g && g->getSpool(spoolId, row);
+    }
+    if (!found) {
+        Serial.printf("UI: spool %d not in local copy (or store busy)\n", spoolId);
+        return;
+    }
+    char status[64];
+    syncStatusText(status, sizeof(status));
+    screenSpoolDetail.loadSpool(row, status);
     if (!eventsRegistered) {
         eventsRegistered = true;
         lv_obj_add_event_cb(screenSpoolDetail.btnBack, event_handler, LV_EVENT_CLICKED, NULL);
-        lv_obj_add_event_cb(screenSpoolDetail.btnUpdateWeight, event_handler, LV_EVENT_CLICKED, NULL);
         lv_obj_add_event_cb(screenSpoolDetail.btnWriteTag, event_handler, LV_EVENT_CLICKED, NULL);
-        lv_obj_add_event_cb(screenSpoolDetail.btnUnlinkTag, event_handler, LV_EVENT_CLICKED, NULL);
-        lv_obj_add_event_cb(screenSpoolDetail.btnArchive, event_handler, LV_EVENT_CLICKED, NULL);
-        lv_obj_add_event_cb(screenSpoolDetail.btnDelete, event_handler, LV_EVENT_CLICKED, NULL);
-        lv_obj_add_event_cb(screenSpoolDetail.btnWeightOk, event_handler, LV_EVENT_CLICKED, NULL);
-        lv_obj_add_event_cb(screenSpoolDetail.btnWeightCancel, event_handler, LV_EVENT_CLICKED, NULL);
     }
     screenSpoolDetail.show();
     updateButtonStates();
@@ -529,17 +559,42 @@ void UIManager::showWifiScreen() {
     updateButtonStates();
 }
 
-void UIManager::showInventoryScreen() {
-    screenInventory.populate();
-    screenInventory.show();
-    updateButtonStates();
+void UIManager::refreshInventory() {
+    char status[64];
+    syncStatusText(status, sizeof(status));
+    if (!sdStorage.available()) {
+        inventoryRefreshPending = false;
+        screenInventory.showMessage("Offline mode unavailable: no SD card.\n"
+                                    "Tag read and write work as usual.", status);
+        return;
+    }
+    std::vector<SpoolRow> rows;
+    bool ok = false;
+    {
+        StoreGuard g;   // <= 50 ms; the sync task holds it ~1 s during a pull
+        ok = g && g->listSpools(rows, false);
+    }
+    if (!ok) {
+        inventoryRefreshPending = true;   // retried from spoolmanTick()
+        screenInventory.showMessage("Updating...", status);
+        return;
+    }
+    inventoryRefreshPending = false;
+    inventoryShownCounter = spoolmanSync.changeCounter();
+    screenInventory.populate(rows, status);
 
-    // Register tap handlers for inventory list rows (dynamic, recreated by populate)
-    uint32_t count = lv_obj_get_child_cnt(screenInventory.list);
+    // Rows are recreated on every populate, so their tap handlers are too.
+    const uint32_t count = lv_obj_get_child_cnt(screenInventory.list);
     for (uint32_t i = 0; i < count; i++) {
         lv_obj_t* row = lv_obj_get_child(screenInventory.list, i);
-        lv_obj_add_event_cb(row, event_handler, LV_EVENT_CLICKED, NULL);
+        if (lv_obj_has_flag(row, LV_OBJ_FLAG_CLICKABLE)) lv_obj_add_event_cb(row, event_handler, LV_EVENT_CLICKED, NULL);
     }
+}
+
+void UIManager::showInventoryScreen() {
+    refreshInventory();
+    screenInventory.show();
+    updateButtonStates();
 }
 
 void UIManager::showFilamentLibrary() {
@@ -555,13 +610,67 @@ void UIManager::showFilamentLibrary() {
     ui.screenLibrary.show();
 }
 
-void UIManager::updateDashboardFromSpool(const SpoolData& data) {
+void UIManager::updateDashboardFromSpool(const SpoolData& data, bool keepSpoolmanInfo) {
     currentSpool = data;
     screenMain.update(data);
+    if (!keepSpoolmanInfo) clearSpoolmanInfo();
+}
+
+void UIManager::clearSpoolmanInfo() {
+    spoolmanClient.clear();
+    screenMain.setSpoolmanInfo("");
+}
+
+void UIManager::spoolmanOnTagRead(const String& uid) {
+    if (spoolmanClient.lookup(uid)) screenMain.setSpoolmanInfo("Spoolman: looking up...");
+}
+
+void UIManager::spoolmanTick() {
+    if (lv_screen_active() == screenSettings.screen) {   // keep Live/Offline and the dot current
+        static uint32_t lastConnMs = 0;
+        if (millis() - lastConnMs > 2000) { refreshConnections(); lastConnMs = millis(); }
+    }
+    if (lv_screen_active() == screenInventory.screen) {
+        static uint32_t lastStatusMs = 0;
+        if (inventoryRefreshPending || inventoryShownCounter != spoolmanSync.changeCounter()) {
+            refreshInventory();
+            lastStatusMs = millis();
+        } else if (millis() - lastStatusMs > 5000) {   // keep "synced N min ago" / Live-Offline current
+            char status[64];
+            syncStatusText(status, sizeof(status));
+            lv_label_set_text(screenInventory.labelStatus, status);
+            lastStatusMs = millis();
+        }
+    }
+
+    SpoolmanResult res;
+    if (!spoolmanClient.poll(res)) return;
+
+    char text[spoolman::SUMMARY_BUF];
+    switch (res.state) {
+        case SpoolmanState::Found:
+            spoolman::formatSummary(res.spool, text, sizeof(text));
+            screenMain.setSpoolmanInfo(text, 0x1B5E20);
+            break;
+        case SpoolmanState::NotFound:
+            screenMain.setSpoolmanInfo("Not in Spoolman", 0xB26A00);
+            break;
+        case SpoolmanState::Offline:
+            screenMain.setSpoolmanInfo("Spoolman offline");
+            break;
+        case SpoolmanState::Error:
+            snprintf(text, sizeof(text), "Spoolman error: %s", res.detail);
+            screenMain.setSpoolmanInfo(text, 0xC62828);
+            break;
+    }
 }
 
 void UIManager::updateStatusBar(bool wifiConnected, int8_t rssi, const char* ssid) {
     screenMain.updateStatusBar(wifiConnected, rssi, ssid);
+}
+
+void UIManager::updateBatteryStatus(const battery::Status& s) {
+    screenMain.updateBattery(s);
 }
 
 void UIManager::createOverlay() {
@@ -585,65 +694,135 @@ void UIManager::updateBattery(float voltage) {
     }
 }
 
+// Swatch tap: the color lives in the swatch's user data, not its style (the style gets an outline).
+static void onColorSwatch(lv_event_t* e) {
+    lv_obj_t* t = (lv_obj_t*)lv_event_get_target(e);
+    uint32_t hex = (uint32_t)(uintptr_t)lv_obj_get_user_data(t);
+    ui.currentSpool.setColor(hex);
+    ui.updateDashboardFromSpool(ui.currentSpool);
+    ui.closeColorPicker();
+}
+
+static lv_obj_t* makeSwatchRow(lv_obj_t* parent) {
+    lv_obj_t* row = lv_obj_create(parent);
+    lv_obj_set_width(row, LV_PCT(100));
+    lv_obj_set_height(row, LV_SIZE_CONTENT);
+    lv_obj_set_style_border_width(row, 0, 0);
+    lv_obj_set_style_bg_opa(row, 0, 0);
+    lv_obj_set_style_pad_all(row, 2, 0);
+    lv_obj_set_style_pad_row(row, 8, 0);
+    lv_obj_set_style_pad_column(row, 8, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    return row;
+}
+
+static lv_color_t swatchTextColor(uint32_t hex) {
+    const float lum = (0.299f * ((hex >> 16) & 0xFF) + 0.587f * ((hex >> 8) & 0xFF) + 0.114f * (hex & 0xFF)) / 255.0f;
+    return lum > 0.5f ? lv_color_black() : lv_color_white();
+}
+
+// name != nullptr: a wider swatch with the colour's name inside (product colours).
+static void addSwatch(lv_obj_t* row, uint32_t hex, const char* name = nullptr) {
+    lv_obj_t* btn = lv_btn_create(row);
+    if (name && name[0]) {
+        lv_obj_set_size(btn, 104, 56);
+        lv_obj_t* l = lv_label_create(btn);
+        lv_label_set_text(l, name);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(l, 96);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(l, swatchTextColor(hex), 0);
+        lv_obj_center(l);
+        lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);   // taps go to the swatch (its user data holds the colour)
+    } else {
+        lv_obj_set_size(btn, 48, 48);
+    }
+    lv_obj_set_style_bg_color(btn, lv_color_hex(hex), 0);
+    lv_obj_set_style_radius(btn, 6, 0);
+    lv_obj_set_style_pad_all(btn, 0, 0);
+    lv_obj_set_style_border_width(btn, 1, 0);                    // keeps white/black visible
+    lv_obj_set_style_border_color(btn, lv_color_hex(0x808080), 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
+    lv_obj_set_user_data(btn, (void*)(uintptr_t)hex);
+    lv_obj_add_event_cb(btn, onColorSwatch, LV_EVENT_CLICKED, NULL);
+}
+
 void UIManager::createColorPicker() {
     modalColorPicker = lv_obj_create(lv_display_get_layer_top(lv_display_get_default()));
-    lv_obj_set_size(modalColorPicker, 360, 340);
+    lv_obj_set_size(modalColorPicker, 600, 440);
     lv_obj_set_align(modalColorPicker, LV_ALIGN_CENTER);
     lv_obj_add_flag(modalColorPicker, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_style_pad_all(modalColorPicker, 12, 0);
+    lv_obj_set_flex_flow(modalColorPicker, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(modalColorPicker, 6, 0);
 
-    lv_obj_t* title = lv_label_create(modalColorPicker);
+    // Header: title + close
+    lv_obj_t* header = lv_obj_create(modalColorPicker);
+    lv_obj_set_size(header, LV_PCT(100), 56);
+    lv_obj_set_style_border_width(header, 0, 0);
+    lv_obj_set_style_bg_opa(header, 0, 0);
+    lv_obj_set_style_pad_all(header, 0, 0);
+    lv_obj_clear_flag(header, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t* title = lv_label_create(header);
     lv_label_set_text(title, "Select Color");
-    lv_obj_set_align(title, LV_ALIGN_TOP_MID);
-    lv_obj_set_y(title, 4);
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
+    lv_obj_set_align(title, LV_ALIGN_LEFT_MID);
 
-    lv_obj_t* btnClose = lv_btn_create(modalColorPicker);
+    lv_obj_t* btnClose = lv_btn_create(header);
     lv_obj_set_size(btnClose, 56, 56);
-    lv_obj_set_align(btnClose, LV_ALIGN_TOP_RIGHT);
-    lv_obj_set_x(btnClose, -4);
-    lv_obj_set_y(btnClose, 0);
+    lv_obj_set_align(btnClose, LV_ALIGN_RIGHT_MID);
     lv_obj_t* lClose = lv_label_create(btnClose);
     lv_label_set_text(lClose, "X");
     lv_obj_set_align(lClose, LV_ALIGN_CENTER);
     lv_obj_set_style_text_font(lClose, &lv_font_montserrat_24, 0);
     lv_obj_add_event_cb(btnClose, [](lv_event_t* e){ ui.closeColorPicker(); }, LV_EVENT_CLICKED, NULL);
 
-    lv_obj_t* grid = lv_obj_create(modalColorPicker);
-    lv_obj_set_size(grid, 320, 260);
-    lv_obj_set_align(grid, LV_ALIGN_BOTTOM_MID);
-    lv_obj_set_y(grid, -8);
-    lv_obj_set_layout(grid, LV_LAYOUT_GRID);
-    lv_obj_set_style_pad_row(grid, 6, 0);
-    lv_obj_set_style_pad_column(grid, 6, 0);
+    // The product's own colors first: those are what the manufacturer sells and the K2 knows.
+    pickerProductLabel = lv_label_create(modalColorPicker);
+    lv_obj_set_style_text_font(pickerProductLabel, &lv_font_montserrat_16, 0);
+    pickerProductRow = makeSwatchRow(modalColorPicker);
 
-    static lv_coord_t col_dsc[] = {56, 56, 56, 56, 56, LV_GRID_TEMPLATE_LAST};
-    static lv_coord_t row_dsc[] = {56, 56, 56, 56, 56, LV_GRID_TEMPLATE_LAST};
-    lv_obj_set_grid_dsc_array(grid, col_dsc, row_dsc);
+    lv_obj_t* lblOther = lv_label_create(modalColorPicker);
+    lv_label_set_text(lblOther, "Other colors");
+    lv_obj_set_style_text_font(lblOther, &lv_font_montserrat_16, 0);
+    pickerGenericRow = makeSwatchRow(modalColorPicker);
+    for (int i = 0; i < FILAMENT_COLOR_COUNT; i++) addSwatch(pickerGenericRow, FILAMENT_COLORS[i]);
+}
 
-    for(int i=0; i<FILAMENT_COLOR_COUNT; i++) {
-        lv_obj_t* btn = lv_btn_create(grid);
-        lv_obj_set_size(btn, 56, 56);
-        lv_obj_set_style_bg_color(btn, lv_color_hex(FILAMENT_COLORS[i]), 0);
-        lv_obj_set_style_radius(btn, 6, 0);
-        lv_obj_set_style_pad_all(btn, 0, 0);
-        lv_obj_set_grid_cell(btn, LV_GRID_ALIGN_CENTER, i%5, 1, LV_GRID_ALIGN_CENTER, i/5, 1);
-
-        lv_obj_add_event_cb(btn, [](lv_event_t* e){
-            lv_obj_t* t = (lv_obj_t*)lv_event_get_target(e);
-            lv_color_t c = lv_obj_get_style_bg_color(t, LV_PART_MAIN);
-            lv_color32_t c32 = lv_color_to_32(c, LV_OPA_COVER);
-            uint32_t hex =
-                ((uint32_t)c32.red   << 16) |
-                ((uint32_t)c32.green << 8)  |
-                ((uint32_t)c32.blue);
-            ui.currentSpool.setColor(hex);
-            ui.updateDashboardFromSpool(ui.currentSpool);
-            ui.closeColorPicker();
-        }, LV_EVENT_CLICKED, NULL);
+// Outline every swatch that matches the current color, in both sections.
+void UIManager::markPickerSelection() {
+    uint32_t cur = currentSpool.getColorHex();
+    for (lv_obj_t* row : {pickerProductRow, pickerGenericRow}) {
+        uint32_t n = lv_obj_get_child_count(row);
+        for (uint32_t i = 0; i < n; i++) {
+            lv_obj_t* sw = lv_obj_get_child(row, i);
+            bool sel = (uint32_t)(uintptr_t)lv_obj_get_user_data(sw) == cur;
+            lv_obj_set_style_border_width(sw, sel ? 4 : 1, 0);
+            lv_obj_set_style_border_color(sw, lv_color_hex(sel ? 0x2196F3 : 0x808080), 0);
+        }
     }
 }
 
 void UIManager::showColorPicker() {
+    lv_obj_clean(pickerProductRow);
+    FilamentProfile prof;
+    bool have = currentSpool.getProfileId().length() == 5 &&
+                filamentDB.getProfileById(currentSpool.getProfileId().c_str(), prof) && !prof.colors.empty();
+    if (have) {
+        lv_label_set_text_fmt(pickerProductLabel, "%s colors", prof.name.c_str());
+        for (size_t i = 0; i < prof.colors.size(); i++)
+            addSwatch(pickerProductRow, prof.colors[i], i < prof.color_names.size() ? prof.color_names[i].c_str() : nullptr);
+        lv_obj_clear_flag(pickerProductLabel, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(pickerProductRow, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(pickerProductLabel, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(pickerProductRow, LV_OBJ_FLAG_HIDDEN);
+    }
+    markPickerSelection();
+    lv_obj_scroll_to_y(modalColorPicker, 0, LV_ANIM_OFF);
     lv_obj_clear_flag(modalColorPicker, LV_OBJ_FLAG_HIDDEN);
 }
 

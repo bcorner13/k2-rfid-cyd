@@ -1,6 +1,7 @@
 .pio
 .cursor
 .DS_Store
+._*
 .claude
 *.bin
 *.elf
@@ -12,3 +13,10 @@ compile_commands.json
 config.json
 *.FCBak
 
+
+# Offline-inventory work: plan workspace, disposable test Spoolman
+.superpowers/
+.spoolman-test/
+
+# This install's IPs, hostnames, serial ports (repo is public). Template: docs/setup.md
+CLAUDE.local.md

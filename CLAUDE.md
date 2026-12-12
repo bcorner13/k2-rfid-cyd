@@ -18,14 +18,29 @@ pio run -t upload                # Build and flash via UART USB-C port
 pio run -t uploadfs              # Upload LittleFS filesystem image
 pio run -e matouch_s3_43         # Build for explicit environment
 pio device monitor               # Serial monitor (115200 baud)
+pio test -e native               # Host unit tests for pure logic (Spoolman parsing)
 ```
 
 Build requires C++17. Full builds may take 2+ minutes due to linking. The board has two USB-C ports — use the **UART** port for upload/monitor.
 
+## Git workflow
+
+**Gitflow, enforced by CI.** Feature branches start from `develop` and return to `develop` by PR. `main` takes PRs from `develop` only (`.github/workflows/restrict-main-source.yml` plus branch protection, check `check-source-branch`). `develop` and `main` don't allow force-pushes. Never stack a feature on another feature branch, never push to `main`, and run the secrets / LAN-details scan as its own step before any push.
+
+## Environment / access
+
+**This repo is public. Never commit IPs, hostnames, MAC addresses, serial-port paths or login details.** This install's specifics live in **`CLAUDE.local.md`** (gitignored, loaded automatically). Read it before touching the printer, Spoolman or the board. Setup steps for a new install, plus a template for that file: **`docs/setup.md`**.
+
+- **Spoolman:** tested against v0.27.1, SQLite, no auth, plain HTTP on `:7912`. The SpoolmanDB external catalog is at `GET /external/filament` (~9.4k entries). If the Spoolman host is also the LAN's DNS server, `.lan` names stop resolving while it is down: test by IP before concluding anything else is wrong.
+- **K2 Plus:** Wi-Fi. Use a router DHCP reservation, which only takes effect after the printer reconnects. If it's unreachable, scan the subnet for port 7125 (`docs/setup.md`).
+  - **Moonraker** on `:7125`, no auth. `GET /printer/objects/query?box&filament_rack&print_stats` returns the CFS state per box `T1..T4` (`material_type[]`, `color_value[]`, `vender[]`, `remain_len[]`, `sn`, `uuid`) and the external rack (`filament_rack.vender` = the raw 40-char tag payload string). Read-only queries are safe during a print; don't send gcode while `print_stats.state == printing`.
+  - `box.Tn.measuring_wheel` = per-box filament odometer (~mm, negative = feed). Moonraker file API (read-only GET) serves `config/box.cfg` and `logs/klippy.log*`. The daily logs are ~115 MB, so stream them through `grep`.
+  - Creality web UI on `:4408`. SSH on `:22` (login details: `CLAUDE.local.md`).
+
 ## Architecture
 
 ### Boot sequence (main.cpp)
-`setup()`: Serial → `lvgl_display_init()` (splash) → `filamentDB.init()` (LittleFS JSON) → `network.init()` → `sysState.init()` → `config.init()` → `ui.init()` → `loop()`: `lv_tick_inc()` + `lv_timer_handler()` + `network.process()` + `rfid_task()`.
+`setup()`: Serial → `lvgl_display_init()` (splash) → `sdStorage.mount()` → `filamentDB.init()` (SD, else LittleFS JSON) → `network.init()` → `sysState.init()` → `config.init()` → `ui.init()` → `loop()`: `lv_tick_inc()` + `lv_timer_handler()` + `network.process()` + `rfid_task()`.
 
 WiFi, RFID (Auto-Read), and sound (GPIO19) are fully active and integrated into the boot sequence and main loop.
 
@@ -34,28 +49,36 @@ WiFi, RFID (Auto-Read), and sound (GPIO19) are fully active and integrated into 
 | Module | Files | Role |
 |--------|-------|------|
 | **Display** | `src/lvgl_display.cpp`, `include/LGFX_Config.h` | LovyanGFX + LVGL 9 display/touch driver init |
-| **FilamentDB** | `src/filament_db.cpp`, `include/filament_db.h` | Loads `material_database.json` from LittleFS into `std::vector<FilamentProfile>` cache; provides dropdown option strings |
-| **SpoolData** | `include/spool_data.h` | CFS tag payload model; constructs from `FilamentProfile` (write path) or raw tag string (read path); 5-char material type on-tag; brand not stored on tag |
+| **FilamentDB** | `src/filament_db.cpp`, `include/filament_db.h` | Loads `material_database.json` (SD card copy if present, else LittleFS; `include/material_db_store.h`) into `std::vector<FilamentProfile>` cache, plus compiled-in local brands (`data/local_materials.json` → `include/bundled_local_materials.h`, `include/local_materials.h`); provides dropdown option strings |
+| **SpoolData** | `include/spool_data.h` | CFS tag payload model; constructs from `FilamentProfile` (write path) or raw tag string (read path); 5-char material ID on-tag (e.g. `01001`, `E1001`); maps material codes to marketing names (e.g., Hyper PLA) |
 | **RFID** | `src/rfid_driver.cpp`, `include/rfid_driver.h` | PN532 driver; Key A derivation from UID; `readCFSTag()`/`writeCFSTag()` |
 | **UIManager** | `src/ui/ui_manager.cpp` | Screen management, event handling, `currentSpool`, color picker, `updateDashboardFromSpool()` |
-| **Screens** | `src/ui/screens/screen_*.cpp` | Main (3-region layout), Library (filament grid), Settings, About, Filament Select |
-| **Config** | `src/config_manager.cpp` | Persistent config (beep, WiFi) via LittleFS `config.json` |
+| **Screens** | `src/ui/screens/screen_*.cpp` | Main (Inventory button), Library (4-column grid), Settings (Raw Log), Inventory, Spool Detail |
+| **Config** | `src/config_manager.cpp` | Persistent config (beep, WiFi, Spoolman URL, printer address) via LittleFS `config.json` |
+| **Connections** | `src/ui/screens/screen_address_edit.cpp`, `src/connection_test.cpp`, `include/address_text.h` | Settings → Connections: edit + Test the Spoolman URL / printer address on the device. Test runs on its own task. Tidying and result wording are host-tested |
 | **Network** | `src/network_manager.cpp` | WiFiManager portal, filament DB updates |
 | **State** | `src/system_state.cpp` | SystemState/SystemEvent enums with StateMachine transitions |
+| **Battery** | `src/battery_gauge.cpp`, `include/battery_gauge.h`, `include/battery_logic.h` | Optional MAX17048 fuel gauge (I2C 0x36), polled every 5 s from `loop()`, shown in the main status bar. Direct register reads (no reset). Classification is host-testable. Spec: `docs/hardware/battery-fuel-gauge.md` |
+| **Spoolman** | `src/spoolman_client.cpp`, `include/spoolman_client.h`, `include/spoolman_parse.h` | Read-only lookup by tag UID on its own FreeRTOS task; results polled from `loop()`. Parsing is host-testable |
 
 ### Data flow
-1. **Startup:** LittleFS → FilamentDB parses JSON → cache of `FilamentProfile`
+1. **Startup:** SD (else LittleFS) → FilamentDB parses JSON → cache of `FilamentProfile`
 2. **Library pick:** Grid tap → `FilamentProfile` → `SpoolData(profile)` → `ui.currentSpool` → `updateDashboardFromSpool()`
-3. **Read tag:** Read button → `rfid.readCFSTag(spool)` → `SpoolData(string)` → dashboard update
+3. **Auto-Read tag:** Background `rfid_task()` detects tag → `rfid.readCFSTag(spool)` → `updateDashboardFromSpool()` → status "Tag Read OK"
 4. **Write tag:** Write button → `rfid.writeCFSTag(ui.currentSpool)` → status feedback
+5. **Inventory:** Scan Tag button performs manual read and reconciliation with inventory JSON.
 
 ### Global instances
 `filamentDB`, `rfid`, `ui`, `config`, `sysState`, `network` — declared as extern globals, instantiated in their respective .cpp files.
 
 ## Data Formats
 
-### Material database (`data/material_database.json` → LittleFS `/material_database.json`)
+### Material database (`data/material_database.json` → LittleFS `/material_database.json`; Update DB → SD `/material_database.json`)
+Update DB writes the merged DB to the SD card when one is mounted (the RGB panel slid diagonally during the 430 KB LittleFS write, inferred to be a PSRAM stall; SD write 0.6 s vs 5.8 s, 2026-11-25), and the SD copy then wins at boot. **So after an `uploadfs` of a new `data/material_database.json`, the SD copy still shadows it**: delete `/material_database.json` from the card, or press Update DB (which merges into the SD copy). The repo's product colours also reach the board through `include/bundled_colors.h` (`scripts/gen_bundled_colors.py`).
 JSON with `result.list[]` array. Each entry has `base.{id, brand, name, meterialType, colors[]}` and `kvParam.{nozzle_temperature, hot_plate_temp}`. Note: upstream field is `meterialType` (typo). Parsed by `FilamentDB` with ArduinoJson v7 into `std::vector<FilamentProfile>` cache.
+
+### Local materials (`data/local_materials.json` → `include/bundled_local_materials.h`)
+Brands Creality doesn't catalogue (Hatchbox, SUNLU, GEEETECH). The printer has no ID for them: with a Hatchbox preset in a CFS slot it stores the Generic ID (`000003`, measured 2026-12-11). Each entry has its own `base.id` (e.g. `HB001`, used for device-side lookups such as the colour picker) and a `base.tagId` (a main-DB id, e.g. `00003`), which is what `SpoolData` writes to the tag (`getMaterialId()` = tag, `getProfileId()` = DB entry). Appended to the in-memory DB on every load; Update DB never sees them. Compiled in rather than a LittleFS file because `uploadfs` wipes `config.json`. How-to for builders: `docs/adding-filaments.md`. After editing the JSON run `python3 scripts/gen_local_materials.py` (it refuses an id clash or a tagId that isn't a main-DB id). Design: `docs/superpowers/specs/2026-12-11-hatchbox-brand-design.md`.
 
 ### CFS tag payload (SpoolData string)
 Fixed-length ASCII string (34+ chars) written to MIFARE Classic 1K via PN532:
@@ -66,7 +89,7 @@ Fixed-length ASCII string (34+ chars) written to MIFARE Classic 1K via PN532:
 | 5-8 | 4 | Vendor ID (`0276` = Creality) |
 | 9-10 | 2 | Batch |
 | 11 | 1 | Separator (`1`) |
-| 12-16 | 5 | Material type, space-padded |
+| 12-16 | 5 | Material ID from `material_database.json` `base.id` (e.g. `01001` Hyper PLA; can be alphanumeric, `E1001`) |
 | 17 | 1 | Color prefix (`0`) |
 | 18-23 | 6 | Color hex RGB |
 | 24-27 | 4 | Length in mm (weight conversion: `len = 330 * weight_g / 1000`) |
@@ -75,7 +98,9 @@ Fixed-length ASCII string (34+ chars) written to MIFARE Classic 1K via PN532:
 Entire string uppercased. Brand and filament name are **not stored** on tag. `SpoolData` in `include/spool_data.h` handles both construction paths (from `FilamentProfile` for writes, from raw string for reads).
 
 ### RFID sector layout (MIFARE Classic 1K)
-Sectors 0-15, 4 blocks/sector, 16 bytes/block. Key A derived from UID. Sectors 1-4 immutable (magic, identity, color, vendor), sector 5 write-once (initial weight), sectors 6-8 mutable mirrors (remaining filament), sector 9 usage counters, sector 15 CRC32. Full spec: `docs/rfid/creality-k2plus-rfid-spec.md`.
+Sectors 0-15, 4 blocks/sector, 16 bytes/block. **The K2 uses sector 1 only** (verified on a real spool 2026-10-28): blocks 4-6 = the CFS payload string, AES-128-ECB encrypted with `D_KEY`; block 7 trailer Key A = Key B = key derived from the UID. Blank tags use `FF×6` with factory access bits `FF 07 80`. Write design: `docs/rfid/cfs-tag-write-design.md`.
+
+The project's own extension (sector 5 init weight, 6-8 mirrors, 15 CRC, v2 sectors 10-13 via `readTag`/`writeTag`) is **not** part of the Creality format. `docs/rfid/creality-k2plus-rfid-spec.md` ("K2PF" magic) does not match real tags. `writeTag()` writes block 4 and would destroy a CFS payload.
 
 ### App config (`config.json` on LittleFS)
 JSON with `beep_enabled`, WiFi SSID. Managed by `ConfigManager`.
@@ -89,14 +114,14 @@ JSON with `beep_enabled`, WiFi SSID. Managed by `ConfigManager`.
 - LVGL configuration in `include/lv_conf.h`
 - Custom board definition in `boards/matouch_s3_43.json`
 - ArduinoJson v7 used for JSON parsing (uses PSRAM when available)
-- Material type is 5 chars space-padded on RFID tag; trimmed for UI matching
-- CFS tag format spec: `docs/rfid/creality-k2plus-rfid-spec.md`
+- The tag carries the 5-char material **ID** (`base.id`), not the type name. The display name/type is resolved against the material DB
+- CFS tag format: `docs/rfid/cfs-tag-write-design.md` (measured). `creality-k2plus-rfid-spec.md` is historical and inaccurate.
 
 ## Hardware Notes (MaTouch ESP32-S3 4.3")
 
 > **Board in use: V3.1** (confirmed from PCB front silkscreen, 2026-03-10). Version number is printed near the Makerfabs logo. V3.1 adds an onboard SPK connector for a small speaker. GPIO pin assignments for I2C, GPIO, and display are the same as V1.3/V2.0. Audio/backlight behaviour for V3.1 TBD — treat as V2.0 (`-DBOARD_MATOUCH_V2`) until confirmed.
 
-- **I2C bus:** GPIO17 (SDA) / GPIO18 (SCL) — shared between GT911 touch, PCF8563 RTC, Mabee I2C port, and PN532. No address conflicts: GT911=0x5D, PCF8563=0x51, PN532=0x24.
+- **I2C bus:** GPIO17 (SDA) / GPIO18 (SCL) — shared between GT911 touch, PCF8563 RTC, Mabee I2C port, and PN532. No address conflicts: GT911=0x5D, PCF8563=0x51, PN532=0x24, MAX17048 fuel gauge=0x36 (optional). Wired as a chain through the gauge (2026-12-11): PN532 → JST PH↔SH cable → gauge (pass-through between its two STEMMA QT sockets) → JST PH↔SH cable → Mabee I2C port. With no gauge, the PN532 plugs straight into the Mabee port. The second Mabee port is GPIO, not I2C.
 - **Mabee I2C port** (HY2.0-4P, Grove-compatible) — pinout confirmed from V3.1 PCB silkscreen:
   - Pin 1 (bottom): GND
   - Pin 2: +3V3
@@ -112,6 +137,9 @@ JSON with `beep_enabled`, WiFi SSID. Managed by `ConfigManager`.
   - V3.1: onboard SPK connector (+ / -). Likely same I2S as V2.0; use `-DBOARD_MATOUCH_V2` until confirmed.
 - **RTC:** PCF8563 onboard — use for timestamps, no NTP dependency.
 - **SD card:** SPI on GPIO11 (MOSI) / GPIO12 (SCK) / GPIO13 (MISO), CS = GPIO10. Board ships with 32GB MicroSD.
+  - **SQLite on SD works** (`siara-cc/Sqlite3Esp32 @ 2.5.0`, measured 2026-11-09, `pio run -e sdtest` sketch in `test/sd_sqlite/`): `SPIClass(FSPI)` on those pins, `SD.begin(10, spi, 20000000, "/sd")`, open `/sd/<file>.db`. Use `page_size=4096` + `cache_size=-256` (the library defaults to a 1 KB cache, and bulk writes crawl), `journal_mode=TRUNCATE` (no WAL), `synchronous=FULL`. `PRAGMA integrity_check` is compiled out of the library. Survived 3/3 USB power cuts with no lost rows.
+  - **Parser stack is 20 deep** (`YYSTACKDEPTH 20` in the library's `config_ext.h`, SQLite default 100). An `INSERT … SELECT` with a join and several `coalesce()` failed on the board with "parser stack overflow" but passed on the Mac. Keep statements flat, and run `pio test -e boardtest --upload-port <port> --test-port <port>` after any SQL change (port: `pio device list`, or `CLAUDE.local.md`): it runs `test_local_store` on the board itself.
+  - **Serial console** (main firmware, 115200): `url` prints the Spoolman URL, `url <value>` sets and saves it (same as the portal field), `printer` / `printer <ip>` does the same for the printer address used by Update DB, `sync` syncs now, `state` prints the sync state, `battery` prints the fuel-gauge reading. Settings → Connections on the device edits the same two addresses. `docker pause spoolman-test` reproduces a hung Spoolman (TCP accepts, no HTTP), like the real Spoolman host did on 2026-11-09.
 - **Display:** ESP32-S3 native RGB peripheral → LCD module QT4300H40R10-V03 (panel IC: HX8664/HX8264). Driven in **16-bit RGB565** mode. Pin map: DE=40, VSYNC=41, HSYNC=39, PCLK=42; R0-R4=45,48,47,21,14; G0-G5=5,6,7,15,16,4; B0-B4=8,3,46,9,1. Clock: 16 MHz. Note: "ST7262" label in older docs was incorrect — no such controller chip on this board.
 - **PSRAM:** 8MB OPI (`board_build.arduino.memory_type = qio_opi`)
 - **Flash:** 16MB

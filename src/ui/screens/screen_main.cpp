@@ -1,3 +1,6 @@
+#include <temp_text.h>
+#include <dropdown_match.h>
+#include <color_names.h>
 #include <ui/screens/screen_main.h>
 #include <spool_data.h>
 #include <filament_db.h>
@@ -34,29 +37,8 @@ static void get_dropdown_option_at(lv_obj_t* dropdown, uint16_t index, char* buf
 
 // Find dropdown index: exact match, or first option that starts with target (for truncated tag type e.g. "CR-PL" -> "CR-PLA")
 static uint16_t find_dropdown_option_index(lv_obj_t* dropdown, const std::string& target_option) {
-    const char* options_cstr = lv_dropdown_get_options(dropdown);
-    if (!options_cstr) return 0;
-    std::string options_str(options_cstr);
-    size_t start = 0;
-    uint16_t index = 0;
-    while (start < options_str.length()) {
-        size_t end = options_str.find('\n', start);
-        std::string current_option = options_str.substr(start, (end == std::string::npos) ? std::string::npos : end - start);
-        size_t first = current_option.find_first_not_of(' ');
-        size_t last = current_option.find_last_not_of(' ');
-        if (std::string::npos == first) current_option = "";
-        else current_option = current_option.substr(first, last - first + 1);
-
-        if (current_option == target_option) return index;
-        if (!target_option.empty() && current_option.length() >= target_option.length() &&
-            current_option.compare(0, target_option.length(), target_option) == 0) return index;
-        if (end == std::string::npos) break;
-        start = end + 1;
-        index++;
-    }
-    return 0;
+    return findDropdownOption(lv_dropdown_get_options(dropdown), target_option);
 }
-
 
 void ScreenMain::init() {
     screen = lv_obj_create(NULL);
@@ -85,10 +67,18 @@ void ScreenMain::init() {
     lv_obj_set_flex_flow(statusBar, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(statusBar, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
+    // Ghosted empty battery until the first gauge reading (none = stays ghosted); see updateBattery().
     labelBattStatus = lv_label_create(statusBar);
-    lv_label_set_text(labelBattStatus, LV_SYMBOL_BATTERY_FULL);
     lv_obj_set_style_text_font(labelBattStatus, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(labelBattStatus, lv_color_hex(0x808080), 0);
+    updateBattery(battery::Status{});
+
+    // Operation status (center of top bar). Moved out of the 100px bottom row, where it
+    // overflowed and was scrolled out of view.
+    labelWriteStatus = lv_label_create(statusBar);
+    lv_label_set_text(labelWriteStatus, "Ready");
+    lv_obj_set_style_text_font(labelWriteStatus, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(labelWriteStatus, lv_color_hex(0xC0C0C0), 0);
+    lv_obj_add_flag(labelWriteStatus, LV_OBJ_FLAG_CLICKABLE);  // tap to dismiss error
 
     labelWifiStatus = lv_label_create(statusBar);
     lv_label_set_text(labelWifiStatus, LV_SYMBOL_WIFI " No WiFi");
@@ -120,8 +110,11 @@ void ScreenMain::init() {
     lv_obj_add_flag(colorBlock, LV_OBJ_FLAG_CLICKABLE);
 
     labelHexColor = lv_label_create(colorBlock);
-    lv_label_set_text(labelHexColor, "#FFFFFF");
-    lv_obj_set_style_text_font(labelHexColor, &lv_font_montserrat_24, 0);
+    lv_label_set_text(labelHexColor, "White\n#FFFFFF");
+    lv_label_set_long_mode(labelHexColor, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(labelHexColor, 180);
+    lv_obj_set_style_text_align(labelHexColor, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(labelHexColor, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(labelHexColor, lv_color_black(), 0);
     lv_obj_set_align(labelHexColor, LV_ALIGN_CENTER);
 
@@ -140,7 +133,8 @@ void ScreenMain::init() {
     lv_obj_set_grid_cell(rightPanel, LV_GRID_ALIGN_STRETCH, 2, 1, LV_GRID_ALIGN_STRETCH, 1, 1);
     lv_obj_set_flex_flow(rightPanel, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(rightPanel, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_all(rightPanel, 20, 0);
+    lv_obj_set_style_pad_all(rightPanel, 16, 0);
+    lv_obj_set_style_pad_row(rightPanel, 8, 0);
 
     labelName = lv_label_create(rightPanel);
     lv_label_set_text(labelName, "Generic PLA");
@@ -165,30 +159,48 @@ void ScreenMain::init() {
     lv_obj_set_width(ddType, LV_PCT(100));
     lv_obj_set_style_text_font(ddType, &lv_font_montserrat_20, 0);
 
-    lv_obj_t* sliderCont = lv_obj_create(rightPanel);
-    lv_obj_set_width(sliderCont, LV_PCT(100));
-    lv_obj_set_height(sliderCont, 56);
-    lv_obj_set_style_bg_opa(sliderCont, 0, 0);
-    lv_obj_set_style_border_width(sliderCont, 0, 0);
-    lv_obj_clear_flag(sliderCont, LV_OBJ_FLAG_SCROLLABLE);
+    // Brand + type alone can't reach e.g. CR-Silk or EN-PLA+ (Creality + PLA has 14 products).
+    ddProduct = lv_dropdown_create(rightPanel);
+    lv_dropdown_set_options(ddProduct, "-");
+    lv_obj_set_width(ddProduct, LV_PCT(100));
+    lv_obj_set_style_text_font(ddProduct, &lv_font_montserrat_20, 0);
 
-    sliderWeight = lv_slider_create(sliderCont);
-    lv_obj_set_width(sliderWeight, lv_pct(100));
-    lv_obj_set_height(sliderWeight, 20);
-    lv_obj_set_align(sliderWeight, LV_ALIGN_TOP_MID);
-    lv_obj_set_y(sliderWeight, 4);
-    lv_slider_set_range(sliderWeight, 0, 1000);
-    lv_slider_set_mode(sliderWeight, LV_SLIDER_MODE_NORMAL);
-    lv_obj_set_style_pad_all(sliderWeight, 8, LV_PART_KNOB);
-    lv_obj_set_style_border_width(sliderWeight, 2, LV_PART_KNOB);
-    lv_obj_set_style_border_color(sliderWeight, lv_color_hex(0x404040), LV_PART_KNOB);
+    labelTemps = lv_label_create(rightPanel);
+    lv_label_set_text(labelTemps, "");
+    lv_obj_set_width(labelTemps, LV_PCT(100));
+    lv_label_set_long_mode(labelTemps, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(labelTemps, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(labelTemps, lv_color_hex(0x606060), 0);
 
-    labelWeight = lv_label_create(sliderCont);
-    lv_label_set_text(labelWeight, "1000g");
-    lv_obj_set_align(labelWeight, LV_ALIGN_BOTTOM_MID);
-    lv_obj_set_y(labelWeight, 0);
-    lv_obj_set_style_text_font(labelWeight, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(labelWeight, lv_color_black(), 0);
+    // Spool size: one toggle per size the tag can carry (cfs_weight.h). The K2 never writes the
+    // amount back to the tag, so this is the original spool size, not what is left.
+    {
+        static const char* map[cfs::kWeightStepCount + 1];
+        static char labels[cfs::kWeightStepCount][8];
+        for (size_t i = 0; i < cfs::kWeightStepCount; ++i) {
+            uint32_t g = cfs::kWeightSteps[i].grams;
+            if (g % 1000 == 0) snprintf(labels[i], sizeof(labels[i]), "%ukg", (unsigned)(g / 1000));
+            else               snprintf(labels[i], sizeof(labels[i]), "%ug", (unsigned)g);
+            map[i] = labels[i];
+        }
+        map[cfs::kWeightStepCount] = "";
+        btnmWeight = lv_buttonmatrix_create(rightPanel);
+        lv_buttonmatrix_set_map(btnmWeight, map);
+        lv_buttonmatrix_set_button_ctrl_all(btnmWeight, LV_BUTTONMATRIX_CTRL_CHECKABLE);
+        lv_buttonmatrix_set_one_checked(btnmWeight, true);
+        lv_buttonmatrix_set_button_ctrl(btnmWeight, cfs::kDefaultStepIndex, LV_BUTTONMATRIX_CTRL_CHECKED);
+        lv_obj_set_width(btnmWeight, LV_PCT(100));
+        lv_obj_set_height(btnmWeight, 52);
+        lv_obj_set_style_pad_all(btnmWeight, 4, 0);
+        lv_obj_set_style_text_font(btnmWeight, &lv_font_montserrat_20, LV_PART_ITEMS);
+    }
+
+    labelSpoolman = lv_label_create(rightPanel);
+    lv_label_set_text(labelSpoolman, "");
+    lv_obj_set_width(labelSpoolman, LV_PCT(100));
+    lv_label_set_long_mode(labelSpoolman, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(labelSpoolman, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(labelSpoolman, lv_color_hex(0x606060), 0);
 
     /* --- Bottom region: status + Read, Write, Library, Settings (row 3) --- */
     lv_obj_t* bottomArea = lv_obj_create(screen);
@@ -198,12 +210,7 @@ void ScreenMain::init() {
     lv_obj_set_flex_flow(bottomArea, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(bottomArea, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_all(bottomArea, 8, 0);
-
-    labelWriteStatus = lv_label_create(bottomArea);
-    lv_label_set_text(labelWriteStatus, "Ready");
-    lv_obj_set_style_text_font(labelWriteStatus, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(labelWriteStatus, lv_color_hex(0x404040), 0);
-    lv_obj_add_flag(labelWriteStatus, LV_OBJ_FLAG_CLICKABLE);  // tap to dismiss error
+    lv_obj_clear_flag(bottomArea, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t* btnCont = lv_obj_create(bottomArea);
     lv_obj_set_style_bg_opa(btnCont, 0, 0);
@@ -211,31 +218,33 @@ void ScreenMain::init() {
     lv_obj_set_style_pad_all(btnCont, 0, 0);   // clear default 8px LVGL pad; prevents label being clipped
     lv_obj_set_flex_flow(btnCont, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(btnCont, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(btnCont, 4, 0);
-    lv_obj_set_width(btnCont, 300);
-
-    btnReadRfid = lv_btn_create(btnCont);
-    lv_obj_set_size(btnReadRfid, 72, 50);
-    lv_obj_t* lRead = lv_label_create(btnReadRfid);
-    lv_label_set_text(lRead, "READ");
-    lv_obj_set_align(lRead, LV_ALIGN_CENTER);
-    lv_obj_set_style_text_font(lRead, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_pad_column(btnCont, 8, 0);
+    lv_obj_set_width(btnCont, 400);
+    lv_obj_set_height(btnCont, LV_SIZE_CONTENT);
+    lv_obj_set_align(btnCont, LV_ALIGN_BOTTOM_MID);
 
     btnWrite = lv_btn_create(btnCont);
-    lv_obj_set_size(btnWrite, 72, 50);
+    lv_obj_set_size(btnWrite, 80, 50);
     lv_obj_t* lWrite = lv_label_create(btnWrite);
     lv_label_set_text(lWrite, "WRITE");
     lv_obj_set_align(lWrite, LV_ALIGN_CENTER);
     lv_obj_set_style_text_font(lWrite, &lv_font_montserrat_14, 0);
 
+    btnInventory = lv_btn_create(btnCont);
+    lv_obj_set_size(btnInventory, 110, 50);
+    lv_obj_t* lInv = lv_label_create(btnInventory);
+    lv_label_set_text(lInv, "INVENTORY");
+    lv_obj_set_align(lInv, LV_ALIGN_CENTER);
+    lv_obj_set_style_text_font(lInv, &lv_font_montserrat_12, 0);
+
     btnLibrary = lv_btn_create(btnCont);
-    lv_obj_set_size(btnLibrary, 50, 50);
+    lv_obj_set_size(btnLibrary, 60, 50);
     lv_obj_t* lLib = lv_label_create(btnLibrary);
     lv_label_set_text(lLib, LV_SYMBOL_LIST);
     lv_obj_set_align(lLib, LV_ALIGN_CENTER);
 
     btnSettings = lv_btn_create(btnCont);
-    lv_obj_set_size(btnSettings, 50, 50);
+    lv_obj_set_size(btnSettings, 60, 50);
     lv_obj_t* lSet = lv_label_create(btnSettings);
     lv_label_set_text(lSet, LV_SYMBOL_SETTINGS);
     lv_obj_set_align(lSet, LV_ALIGN_CENTER);
@@ -246,22 +255,24 @@ void ScreenMain::show() {
 }
 
 void ScreenMain::setWriteStatus(const char* status, bool success, bool neutral) {
+    Serial.printf("Status: %s\n", status);
     lv_label_set_text(labelWriteStatus, status);
     if (neutral) {
-        lv_obj_set_style_text_color(labelWriteStatus, lv_color_hex(0x404040), 0);
+        lv_obj_set_style_text_color(labelWriteStatus, lv_color_hex(0xC0C0C0), 0);
     } else if (success) {
-        lv_obj_set_style_text_color(labelWriteStatus, lv_color_hex(0x008000), 0);
+        lv_obj_set_style_text_color(labelWriteStatus, lv_color_hex(0x00C853), 0);
     } else {
-        lv_obj_set_style_text_color(labelWriteStatus, lv_color_hex(0xC80000), 0);
+        lv_obj_set_style_text_color(labelWriteStatus, lv_color_hex(0xFF5252), 0);
     }
     lv_obj_invalidate(labelWriteStatus);
 }
 
-void ScreenMain::updateStatusBar(bool wifiConnected, int8_t rssi, const char* ssid) {
-    // Battery: static placeholder until ADC is wired; grey icon
-    lv_label_set_text(labelBattStatus, LV_SYMBOL_BATTERY_FULL);
-    lv_obj_set_style_text_color(labelBattStatus, lv_color_hex(0x808080), 0);
+void ScreenMain::setSpoolmanInfo(const char* text, uint32_t color) {
+    lv_label_set_text(labelSpoolman, text);
+    lv_obj_set_style_text_color(labelSpoolman, lv_color_hex(color), 0);
+}
 
+void ScreenMain::updateStatusBar(bool wifiConnected, int8_t rssi, const char* ssid) {
     // WiFi: green + SSID when connected, grey when not
     if (wifiConnected) {
         char buf[32];
@@ -274,23 +285,61 @@ void ScreenMain::updateStatusBar(bool wifiConnected, int8_t rssi, const char* ss
     }
 }
 
+void ScreenMain::updateBattery(const battery::Status& s) {
+    static const char* const ICONS[] = { LV_SYMBOL_BATTERY_EMPTY, LV_SYMBOL_BATTERY_1, LV_SYMBOL_BATTERY_2,
+                                         LV_SYMBOL_BATTERY_3, LV_SYMBOL_BATTERY_FULL };
+    const battery::IconStyle icon = battery::iconStyle(s);
+    char text[16];
+    battery::formatBatteryText(s, text, sizeof(text));   // "" with no gauge
+    const bool charging = s.present && s.charge == battery::ChargeState::Charging;
+    lv_label_set_text_fmt(labelBattStatus, "%s%s%s%s", ICONS[icon.bars], charging ? LV_SYMBOL_CHARGE : "",
+                          text[0] ? " " : "", text);
+    lv_obj_set_style_text_color(labelBattStatus, lv_color_hex(icon.color), 0);
+    lv_obj_set_style_text_opa(labelBattStatus, icon.ghost ? LV_OPA_40 : LV_OPA_COVER, 0);
+}
+
 void ScreenMain::update(const SpoolData& data) {
     const std::string& name = data.getDisplayName();
     lv_label_set_text(labelName, name.empty() ? data.getType().c_str() : name.c_str());
 
     lv_dropdown_set_selected(ddBrand, find_dropdown_option_index(ddBrand, data.getBrand()));
     lv_dropdown_set_selected(ddType, find_dropdown_option_index(ddType, data.getType()));
+    {
+        String opts = filamentDB.getProductOptionsForDropdown(data.getBrand().c_str(), data.getType().c_str());
+        lv_dropdown_set_options(ddProduct, opts.isEmpty() ? "-" : opts.c_str());
+        lv_dropdown_set_selected(ddProduct, find_dropdown_option_index(ddProduct, data.getDisplayName()));
+    }
 
     lv_obj_set_style_bg_color(colorBlock, lv_color_hex(data.getColorHex()), 0);
     lv_obj_set_style_text_color(labelHexColor, contrasting_text_color(data.getColorHex()), 0);
-    lv_label_set_text(labelHexColor, data.getColorName().c_str());
-    lv_slider_set_value(sliderWeight, data.getWeight(), LV_ANIM_OFF);
-    lv_label_set_text_fmt(labelWeight, "%dg", data.getWeight());
+    {   // Temperatures of the selected profile (a tag read back resolves to the DB entry it names)
+        FilamentProfile p;
+        FilamentTemps t;
+        if (filamentDB.getProfileById(data.getProfileId().c_str(), p))
+            t = {p.nozzle_min, p.nozzle_max, p.nozzle_temp, p.bed_temp};
+        char temps[64];
+        formatTempsLong(t, temps, sizeof(temps));
+        lv_label_set_text(labelTemps, temps);
+    }
+    {   // "Dark Green\n#212721" from the product's own colour names, else "~Red\n#E00000"
+        const String name = filamentDB.productColorName(data.getProfileId().c_str(), data.getColorHex());
+        char label[64];
+        formatColorLabel(name.c_str(), data.getColorHex(), label, sizeof(label));
+        lv_label_set_text(labelHexColor, label);
+    }
+    // Highlight the matching size; a tag with a size we don't offer (e.g. 600 g) shows none.
+    lv_buttonmatrix_clear_button_ctrl_all(btnmWeight, LV_BUTTONMATRIX_CTRL_CHECKED);
+    {
+        size_t idx = cfs::weightStepIndex(data.getWeight());
+        if (cfs::kWeightSteps[idx].grams == data.getWeight())
+            lv_buttonmatrix_set_button_ctrl(btnmWeight, idx, LV_BUTTONMATRIX_CTRL_CHECKED);
+    }
 
     lv_obj_invalidate(labelName);
     lv_obj_invalidate(colorBlock);
     lv_obj_invalidate(labelHexColor);
-    lv_obj_invalidate(labelWeight);
+    lv_obj_invalidate(btnmWeight);
     lv_obj_invalidate(ddBrand);
     lv_obj_invalidate(ddType);
+    lv_obj_invalidate(ddProduct);
 }

@@ -1,9 +1,18 @@
+#include <printer_model.h>
+#include <spoolman_sync.h>
 #include <network_manager.h>
 #include <LittleFS.h>
 #include <esp_heap_caps.h>
 #include <filament_db.h>
 #include <config_manager.h>
+#include <spoolman_parse.h>
 #include "mbedtls/sha256.h"
+#include <psram_allocator.h>
+#include <material_db_merge.h>
+#include <bundled_colors.h>
+#include <esp_task_wdt.h>
+#include <material_db_store.h>
+#include <StreamUtils.h>
 
 AppNetwork network;
 
@@ -12,19 +21,32 @@ AppNetwork::AppNetwork() {}
 void AppNetwork::init() {
     wm.setDebugOutput(true);
     wm.setConfigPortalBlocking(false);  // Non-blocking portal!
+    wm.setSaveConfigCallback([this]() { portalSavedWifi = true; });   // new network credentials
 
     // Set callback to save custom params
     wm.setSaveParamsCallback([this]() {
         if (this->custom_printer_ip) {
             config.data.printer_ip = this->custom_printer_ip->getValue();
-            config.save();
-            Serial.println("Printer IP saved from WiFi Portal");
         }
+        if (this->custom_spoolman_url) {
+            config.data.spoolman_url = this->custom_spoolman_url->getValue();
+            config.data.spoolman_url.trim();
+        }
+        config.save();
+        spoolmanSync.setBaseUrl(config.data.spoolman_url.c_str());
+        spoolmanSync.kick();
+        Serial.println("Printer IP and Spoolman URL saved from WiFi Portal");
     });
 }
 
 void AppNetwork::process() {
     wm.process();
+    // Clock for "synced <time>" labels; there is no RTC driver yet (offline-inventory spec).
+    static bool clockStarted = false;
+    if (!clockStarted && WiFi.status() == WL_CONNECTED) {
+        configTzTime("EST5EDT,M3.2.0,M11.1.0", "pool.ntp.org", "time.nist.gov");
+        clockStarted = true;
+    }
 }
 
 bool AppNetwork::connect() {
@@ -44,9 +66,29 @@ void AppNetwork::startConfigPortal() {
         custom_printer_ip = new WiFiManagerParameter("printer_ip", "Printer IP", config.data.printer_ip.c_str(), 40);
         wm.addParameter(custom_printer_ip);
     }
+    if (!custom_spoolman_url) {
+        custom_spoolman_url = new WiFiManagerParameter("spoolman_url", "Spoolman URL (blank = off)",
+                                                       config.data.spoolman_url.c_str(), spoolman::BASE_URL_BUF - 1);
+        wm.addParameter(custom_spoolman_url);
+    }
 
     wm.setTitle("K2 RFID Tool Setup");
+    portalStartedConnected = isConnected();
+    portalSavedWifi = false;
     wm.startConfigPortal("K2-RFID-SETUP");
+}
+
+bool AppNetwork::portalDone() {
+    return isConnected() && (portalSavedWifi || !portalStartedConnected);
+}
+
+void AppNetwork::stopConfigPortal() {
+    // Non-blocking portal: leaving the WiFi screen without connecting left the K2-RFID-SETUP
+    // access point broadcasting until a restart.
+    if (wm.getConfigPortalActive()) {
+        wm.stopConfigPortal();
+        Serial.println("WiFi: setup portal stopped");
+    }
 }
 
 void AppNetwork::reset() {
@@ -59,6 +101,19 @@ void AppNetwork::reset() {
 
 bool AppNetwork::isConnected() {
     return WiFi.status() == WL_CONNECTED;
+}
+
+// ---------------------------------------------------------------------------
+// K2 FW 1.1.5.5 moved material DB to /downloads/defData/material/ and split
+// it per-printer-model. Build the right URL for the configured model.
+// ---------------------------------------------------------------------------
+String AppNetwork::buildDBURL(const String& printer_ip, const String& printer_model) {
+    String url = "http://" + printer_ip + "/downloads/defData/material/";
+    if (printer_model.length() > 0) {
+        url += printer_model + "_";
+    }
+    url += "material_database.json";
+    return url;
 }
 
 // ---------------------------------------------------------------------------
@@ -79,16 +134,8 @@ String AppNetwork::computeSHA256(const uint8_t* data, size_t length) {
 // ---------------------------------------------------------------------------
 // P1.10: Validate expected DB schema — checks for result.list[] with base.id
 // ---------------------------------------------------------------------------
-bool AppNetwork::validateDBSchema(const uint8_t* data, size_t length, uint16_t& profileCount) {
+bool AppNetwork::validateDBSchema(JsonDocument& doc, uint16_t& profileCount) {
     profileCount = 0;
-
-    // Parse into a temporary doc to check structure
-    JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, (const char*)data, length);
-    if (err) {
-        Serial.printf("Schema validation: JSON parse failed: %s\n", err.c_str());
-        return false;
-    }
 
     // Check for expected structure: result.list[] array
     JsonArray list = doc["result"]["list"].as<JsonArray>();
@@ -119,38 +166,64 @@ bool AppNetwork::validateDBSchema(const uint8_t* data, size_t length, uint16_t& 
 // ---------------------------------------------------------------------------
 // P1.10: Enhanced DB update with SHA-256 hash check and schema validation
 // ---------------------------------------------------------------------------
+// Update DB runs on the loop task, which has a 20 s task watchdog (main.cpp). Download + parse +
+// merge + a 400 KB LittleFS write + reload can take longer (the board rebooted mid-update on
+// 2026-11-25), so the task leaves the watchdog for the update, as FilamentDB's load already does.
+// filamentDB.init() re-adds it near the end; adding twice is harmless.
+namespace {
+struct WdtPause {
+    TaskHandle_t t = xTaskGetCurrentTaskHandle();
+    WdtPause()  { esp_task_wdt_delete(t); }
+    ~WdtPause() { esp_task_wdt_add(t); esp_task_wdt_reset(); }
+};
+}  // namespace
+
 DBUpdateResult AppNetwork::updateFilamentDBWithValidation() {
+    WdtPause wdtPause;
+    const uint32_t tStart = millis();
     DBUpdateResult result = {false, false, 0, ""};
     _lastError = "";
 
+    // Fail fast with no WiFi. This used to call connect() and wait up to 20 s, freezing the UI
+    // (the wait runs on the loop task). Auto-reconnect already retries the saved network in the
+    // background, so waiting here added nothing.
     if (!isConnected()) {
-        if (!connect()) {
-            result.message = "WiFi not connected";
-            _lastError = result.message;
-            return result;
-        }
-        int timeout = 40;
-        while (WiFi.status() != WL_CONNECTED && timeout > 0) {
-            delay(500);
-            timeout--;
-        }
-        if (WiFi.status() != WL_CONNECTED) {
-            result.message = "WiFi connection timed out";
-            _lastError = result.message;
-            return result;
-        }
+        result.message = "No WiFi: connect to the printer's network first";
+        _lastError = result.message;
+        return result;
     }
 
-    // FSD Section 5.6 step 4: Download
-    String url = "http://" + config.data.printer_ip + "/downloads/defData/material_database.json";
-    Serial.println("Updating from: " + url);
-
-    http.begin(url);
-    int httpCode = http.GET();
+    // FSD Section 5.6 step 4: Download. Each K2 model serves its own file (K2 Plus F008, K2 Pro F012, ...):
+    // try the saved code, then the others, then the generic file, and remember the one that answers.
+    // Printer unreachable (e.g. on another network) = give up in 2 s, not the 5 s default.
+    // Read timeout stays generous: the ~430 KB download is slow but steady.
+    const char* codes[8];
+    const size_t codeCount = modelCandidates(config.data.printer_model.c_str(), codes, 8);
+    String url;
+    int httpCode = -1;
+    for (size_t i = 0; i < codeCount; i++) {
+        url = buildDBURL(config.data.printer_ip, codes[i]);
+        Serial.println("Updating from: " + url);
+        http.setConnectTimeout(DB_CONNECT_TIMEOUT_MS);
+        http.begin(url);
+        httpCode = http.GET();
+        const ProbeStep step = probeStep(httpCode);
+        if (step == ProbeStep::Found) {
+            if (config.data.printer_model != codes[i]) {
+                Serial.printf("DB update: printer serves the %s file (%s); remembering it\n", modelName(codes[i]), codes[i]);
+                config.data.printer_model = codes[i];
+                config.save();
+            }
+            break;
+        }
+        if (step == ProbeStep::Stop) break;
+        http.end();
+    }
 
     if (httpCode != HTTP_CODE_OK) {
         result.message = "Cannot reach printer (HTTP " + String(httpCode) + ")";
         _lastError = result.message;
+        Serial.println("DB update: " + result.message);
         http.end();
         return result;
     }
@@ -208,14 +281,21 @@ DBUpdateResult AppNetwork::updateFilamentDBWithValidation() {
         return result;
     }
 
-    Serial.printf("Downloaded %u bytes\n", totalRead);
+    Serial.printf("Downloaded %u bytes (%lu ms)\n", totalRead, (unsigned long)(millis() - tStart));
 
     // FSD 5.6 step 5: Compute SHA-256
     String newHash = computeSHA256(dbBuf, totalRead);
     Serial.printf("SHA-256: %s\n", newHash.c_str());
 
+    // The merge also takes the firmware's bundled colours, so a new firmware with new colours
+    // must re-merge even when the printer's file is unchanged: key the skip on both.
+    newHash += "+" + computeSHA256((const uint8_t*)BUNDLED_COLORS_JSON, sizeof(BUNDLED_COLORS_JSON) - 1)
+                         .substring(0, 16);
+
     // FSD 5.6 step 6: Compare hash
-    if (newHash == config.data.db_hash && !config.data.db_hash.isEmpty()) {
+    // Not up to date if the DB still has to move to the SD card (card fitted, no copy on it yet).
+    const bool inPlace = materialDbReadLocation().fs == materialDbWriteLocation().fs;
+    if (inPlace && newHash == config.data.db_hash && !config.data.db_hash.isEmpty()) {
         free(dbBuf);
         result.success = true;
         result.skipped = true;
@@ -225,52 +305,104 @@ DBUpdateResult AppNetwork::updateFilamentDBWithValidation() {
         return result;
     }
 
-    // FSD 5.6 step 7: Validate schema
-    uint16_t profileCount = 0;
-    bool schemaOk = validateDBSchema(dbBuf, totalRead, profileCount);
+    // FSD 5.6 step 7: Validate, then merge into the current DB instead of replacing it.
+    // The printer's factory file has fewer profiles and one colour per product (no names);
+    // replacing the file outright lost CR-Silk / Ender-PLA and every product colour.
+    JsonDocument incoming(psramJsonAllocator());
+    DeserializationError perr = deserializeJson(incoming, (const char*)dbBuf, totalRead);
+    free(dbBuf);   // the document holds its own copies of the strings
+    uint16_t downloadedCount = 0;
+    if (perr || !validateDBSchema(incoming, downloadedCount)) {
+        result.message = perr ? String("Update refused: printer DB is not valid JSON (") + perr.c_str() + ")"
+                              : String("Update refused: printer DB has an unknown format");
+        result.message += "; current DB kept";
+        _lastError = result.message;
+        Serial.println(result.message);
+        return result;
+    }
 
-    // Write to temp file for atomic replace
-    File file = LittleFS.open("/material_database.json.tmp", "w");
+    JsonDocument current(psramJsonAllocator());
+    {
+        const MaterialDbLocation src = materialDbReadLocation();
+        Serial.printf("DB update: merging into %s copy\n", src.name);
+        File cur = src.fs->open(MATERIAL_DB_PATH, "r");
+        if (cur) {
+            DeserializationError cerr = deserializeJson(current, cur);
+            cur.close();
+            if (cerr) {
+                Serial.printf("DB update: current DB unreadable (%s), taking the download as is\n", cerr.c_str());
+                current.clear();
+            }
+        }
+    }
+    // Product colours bundled in the firmware (data/material_database.json): colours the printer's
+    // factory file lacks, like Hyper PC Transparent, reach the board without a uploadfs.
+    JsonDocument bundled(psramJsonAllocator());
+    DeserializationError berr = deserializeJson(bundled, BUNDLED_COLORS_JSON);
+    if (berr) Serial.printf("DB merge: bundled colours unreadable (%s), skipped\n", berr.c_str());
+    Serial.printf("DB update: current DB parsed (%lu ms)\n", (unsigned long)(millis() - tStart));
+    DbMergeStats st;
+    mergeMaterialDb(current, incoming, st, berr ? nullptr : &bundled);   // incoming has result.list
+    current.clear();
+    bundled.clear();
+    const uint16_t profileCount = incoming["result"]["list"].size();
+    Serial.printf("DB merge: %u updated (%u kept their colours), %u new, %u kept from current, "
+                  "%u bundled colours added; %u total. Free PSRAM %u\n", st.updated, st.coloursKept,
+                  st.added, st.keptLocalOnly, st.bundledColoursAdded, profileCount,
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+
+    // Write to a temp file, then replace. SD card when mounted (doesn't stall the RGB panel).
+    const MaterialDbLocation dst = materialDbWriteLocation();
+    File file = dst.fs->open(MATERIAL_DB_TMP_PATH, "w");
     if (!file) {
-        free(dbBuf);
-        result.message = "Storage error: cannot create temp file";
+        result.message = String("Storage error: cannot create temp file on ") + dst.name;
         _lastError = result.message;
         return result;
     }
-
-    file.write(dbBuf, totalRead);
-    file.flush();
+    Serial.printf("DB update: merged, writing to %s (%lu ms)\n", dst.name, (unsigned long)(millis() - tStart));
+    size_t written = 0;
+    {
+        WriteBufferingStream buffered(file, 4096);   // serializeJson writes in tiny pieces
+        written = serializeJson(incoming, buffered);
+        buffered.flush();
+    }
+    const size_t onDisk = file.size();
     file.close();
-    free(dbBuf);
-
-    // Atomic replace
-    if (LittleFS.exists("/material_database.json")) {
-        LittleFS.remove("/material_database.json");
+    incoming.clear();
+    if (written == 0 || onDisk != written) {
+        dst.fs->remove(MATERIAL_DB_TMP_PATH);
+        result.message = String("Storage error: could not write merged DB to ") + dst.name;
+        _lastError = result.message;
+        Serial.printf("DB update: wrote %u of %u bytes on %s\n", (unsigned)onDisk, (unsigned)written, dst.name);
+        return result;
     }
-    if (!LittleFS.rename("/material_database.json.tmp", "/material_database.json")) {
-        result.message = "Storage error: rename failed";
+
+    // Replace (FAT and LittleFS rename don't overwrite)
+    if (dst.fs->exists(MATERIAL_DB_PATH)) dst.fs->remove(MATERIAL_DB_PATH);
+    if (!dst.fs->rename(MATERIAL_DB_TMP_PATH, MATERIAL_DB_PATH)) {
+        result.message = String("Storage error: rename failed on ") + dst.name;
         _lastError = result.message;
         return result;
     }
 
+    Serial.printf("DB update: written %u bytes, reloading (%lu ms)\n", (unsigned)written,
+                  (unsigned long)(millis() - tStart));
     // FSD 5.6 step 10: Reload database cache
     filamentDB.init();
+    Serial.printf("DB update: done (%lu ms)\n", (unsigned long)(millis() - tStart));
 
     // FSD 5.6 step 11: Update config metadata
     config.data.db_hash = newHash;
     config.data.db_updated_at = millis() / 1000;
     config.data.db_profile_count = profileCount;
-    config.data.db_schema_version = schemaOk ? 1 : 0;
+    config.data.db_schema_version = 1;
     config.save();
 
     result.success = true;
     result.skipped = false;
     result.profile_count = profileCount;
-    if (schemaOk) {
-        result.message = "Updated: " + String(profileCount) + " profiles";
-    } else {
-        result.message = "Updated (unknown schema): " + String(totalRead) + " bytes";
-    }
+    result.message = "Updated: " + String(profileCount) + " profiles (" + String(st.added) + " new, " +
+                     String(st.keptLocalOnly) + " kept from the device)";
 
     Serial.println(result.message);
     return result;
@@ -280,119 +412,5 @@ DBUpdateResult AppNetwork::updateFilamentDBWithValidation() {
 // Legacy updateFilamentDB (delegates to validated version)
 // ---------------------------------------------------------------------------
 bool AppNetwork::updateFilamentDB() {
-    _lastError = "";
-
-    if (!isConnected()) {
-        if (!connect()) {
-            _lastError = "WiFi not connected";
-            return false;
-        }
-        int timeout = 40;  // 20 seconds
-        while (WiFi.status() != WL_CONNECTED && timeout > 0) {
-            delay(500);
-            timeout--;
-        }
-        if (WiFi.status() != WL_CONNECTED) {
-            _lastError = "WiFi connection timed out";
-            return false;
-        }
-    }
-
-    // FSD Section 5.6: printer API endpoint
-    String url = "http://" + config.data.printer_ip + "/downloads/defData/material_database.json";
-    Serial.println("Updating from: " + url);
-
-    http.begin(url);
-    int httpCode = http.GET();
-
-    if (httpCode != HTTP_CODE_OK) {
-        _lastError = "HTTP error: " + String(httpCode);
-        Serial.printf("HTTP failed: %d\n", httpCode);
-        http.end();
-        return false;
-    }
-
-    // P0.4: Content-Length guard (FSD Section 14.2)
-    int contentLength = http.getSize();
-    if (contentLength > (int)DB_MAX_SIZE_BYTES) {
-        _lastError = "Database too large (" + String(contentLength / 1024) + " KB, max 512 KB)";
-        Serial.println(_lastError);
-        http.end();
-        return false;
-    }
-
-    // Content-Length -1 means unknown (chunked transfer) — allow but cap during write
-    if (contentLength > 0) {
-        Serial.printf("Database size: %d bytes\n", contentLength);
-    } else {
-        Serial.println("Content-Length unknown, will cap at 512 KB");
-    }
-
-    // Write to temp file for atomic replace
-    File file = LittleFS.open("/material_database.json.tmp", "w");
-    if (!file) {
-        _lastError = "Storage error: cannot create temp file";
-        http.end();
-        return false;
-    }
-
-    // Stream response to file with size cap
-    WiFiClient* stream = http.getStreamPtr();
-    size_t totalWritten = 0;
-    uint8_t buf[512];
-    bool oversized = false;
-
-    while (http.connected() && (contentLength > 0 || contentLength == -1)) {
-        size_t available = stream->available();
-        if (available == 0) {
-            delay(1);
-            continue;
-        }
-        size_t toRead = (available > sizeof(buf)) ? sizeof(buf) : available;
-        size_t bytesRead = stream->readBytes(buf, toRead);
-
-        if (totalWritten + bytesRead > DB_MAX_SIZE_BYTES) {
-            oversized = true;
-            break;
-        }
-
-        file.write(buf, bytesRead);
-        totalWritten += bytesRead;
-
-        if (contentLength > 0) {
-            contentLength -= bytesRead;
-        }
-    }
-
-    file.flush();
-    file.close();
-    http.end();
-
-    if (oversized) {
-        LittleFS.remove("/material_database.json.tmp");
-        _lastError = "Database too large (exceeded 512 KB during download)";
-        Serial.println(_lastError);
-        return false;
-    }
-
-    if (totalWritten == 0) {
-        LittleFS.remove("/material_database.json.tmp");
-        _lastError = "Empty response from printer";
-        return false;
-    }
-
-    // Atomic replace: remove old, rename temp
-    if (LittleFS.exists("/material_database.json")) {
-        LittleFS.remove("/material_database.json");
-    }
-    if (!LittleFS.rename("/material_database.json.tmp", "/material_database.json")) {
-        _lastError = "Storage error: rename failed";
-        return false;
-    }
-
-    Serial.printf("Database updated: %u bytes written\n", totalWritten);
-
-    // Reload database cache
-    filamentDB.init();
-    return true;
+    return updateFilamentDBWithValidation().success;   // sets _lastError on failure
 }

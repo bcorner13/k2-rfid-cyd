@@ -1,5 +1,5 @@
 // Copyright (c) 2026. Bradley Allan Corner
-// Project: K2-RFID-CYD
+// Project: K2-RFID
 //
 // Use of this source code is governed by an MIT-style license that can be found in the LICENSE file or at https://opensource.org/licenses/MIT.
 //
@@ -38,6 +38,10 @@ public:
     /** Newline-separated option strings for dropdowns (from material_database.json) */
     String getBrandOptionsForDropdown() const;
     String getMaterialTypeOptionsForDropdown() const;
+    /** Product names for one brand + material type, newline-separated, in DB order. Empty if none. */
+    String getProductOptionsForDropdown(const String& brand, const String& type) const;
+    /** The DB's name for one of a product's colours ("Dark Green"), or "" if it has none. */
+    String productColorName(const String& id, uint32_t rgb) const;
 
 private:
     std::vector<FilamentProfile> cache;

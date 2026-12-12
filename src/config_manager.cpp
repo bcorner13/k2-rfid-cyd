@@ -37,14 +37,15 @@ void ConfigManager::load() {
     data.beep_enabled = doc["beep"] | true;
     data.write_empty_only = doc["write_empty"] | true;
     data.clone_serial = doc["clone_serial"] | false;
-    data.printer_ip = doc["printer_ip"] | "192.168.1.100";
+    data.printer_ip = doc["printer_ip"] | "";   // set on Settings -> Connections; empty = not set
+    data.spoolman_url = doc["spoolman_url"] | "http://spoolman.lan:7912";
 
     // P1.10: DB update metadata
     data.db_hash = doc["db_hash"] | "";
     data.db_updated_at = doc["db_updated_at"] | 0;
     data.db_profile_count = doc["db_profile_count"] | 0;
     data.db_schema_version = doc["db_schema_version"] | 0;
-    data.printer_model = doc["printer_model"] | "";
+    data.printer_model = doc["printer_model"] | "F008";  // K2 Plus model code (FW 1.1.5.5+ serves per-model DBs)
 }
 
 void ConfigManager::save() {
@@ -53,6 +54,7 @@ void ConfigManager::save() {
     doc["write_empty"] = data.write_empty_only;
     doc["clone_serial"] = data.clone_serial;
     doc["printer_ip"] = data.printer_ip;
+    doc["spoolman_url"] = data.spoolman_url;
 
     // P1.10: DB update metadata
     doc["db_hash"] = data.db_hash;

@@ -9,16 +9,23 @@
  */
 #include <Arduino.h>
 #include <string>
+#include <vector>
 
 struct FilamentProfile {
     String id;
+    String tag_id; // local brands only: the main-DB id written to the tag (empty = write id)
     String brand;
     String name; // e.g., Hyper PLA
     String material_type; // e.g., PLA, PETG
     uint32_t color_hex;
     String color_name; // e.g., #FFFFFF
+    std::vector<uint32_t> colors; // every color the DB lists for this product (colors[0] == color_hex)
+    std::vector<String> color_names; // parallel to colors: DB English name, "" if none
+    std::vector<uint8_t> color_alphas; // parallel to colors: 0xFF opaque, 0x80 translucent, 0x00 clear
     uint16_t nozzle_temp;
     uint16_t bed_temp;
+    uint16_t nozzle_min = 0;   // nozzle_temperature_range_low, 0 = unknown
+    uint16_t nozzle_max = 0;   // nozzle_temperature_range_high
     uint32_t weight_g = 1000; // Default for new spools
 
     // Default constructor
