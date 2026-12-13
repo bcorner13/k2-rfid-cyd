@@ -1,0 +1,64 @@
+name: GitFlow Guard
+
+on:
+  pull_request:
+    branches: [ main, develop ]
+
+jobs:
+  validate-gitflow:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Enforce PR source and branch ancestry
+        run: |
+          set -e
+          git fetch origin main develop --quiet
+
+          BASE="${{ github.base_ref }}"
+          HEAD="${{ github.head_ref }}"
+
+          echo "Validating PR: '$HEAD' -> '$BASE'"
+
+          if [ "$BASE" = "main" ]; then
+            if [[ "$HEAD" != "develop" && "$HEAD" != release/* && "$HEAD" != hotfix/* ]]; then
+              echo "::error::PRs into main must originate from 'develop', 'release/*' or 'hotfix/*'. Got: '$HEAD'"
+              exit 1
+            fi
+          fi
+
+          if [ "$BASE" = "develop" ]; then
+            if [[ "$HEAD" != feature/* && "$HEAD" != hotfix/* && "$HEAD" != release/* && "$HEAD" != "main" ]]; then
+              echo "::error::PRs into develop must originate from 'feature/*', 'hotfix/*', 'release/*' or 'main' (release merge-back). Got: '$HEAD'"
+              exit 1
+            fi
+
+            if [[ "$HEAD" == feature/* ]]; then
+              # 1. Fail if HEAD includes commits from main that are not in develop
+              #    (proves it was branched off a main-only hotfix rather than develop)
+              if git merge-base --is-ancestor origin/main HEAD && ! git merge-base --is-ancestor origin/main origin/develop; then
+                echo "::error::Feature branch '$HEAD' includes commits from main that are not in develop."
+                exit 1
+              fi
+
+              # 2. Fail if develop has moved ahead of main, and HEAD was branched from the older main commit instead of develop
+              DEV_SHA=$(git rev-parse origin/develop)
+              MAIN_SHA=$(git rev-parse origin/main)
+              MERGE_BASE=$(git merge-base origin/develop HEAD)
+              if [ "$DEV_SHA" != "$MAIN_SHA" ] && [ "$MERGE_BASE" = "$MAIN_SHA" ]; then
+                echo "::error::Feature branch '$HEAD' was branched off main instead of the latest develop."
+                exit 1
+              fi
+            fi
+          fi
+
+  hotfix-approval:
+    if: github.base_ref == 'main' && startsWith(github.head_ref, 'hotfix/')
+    runs-on: ubuntu-latest
+    environment: hotfix-gate
+    steps:
+      - name: Break-glass hotfix approved
+        run: echo "Hotfix approved by repository owner"
