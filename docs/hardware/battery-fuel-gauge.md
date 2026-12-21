@@ -1,6 +1,6 @@
 # Battery fuel gauge (MAX17048): spec
 
-Status: **working on hardware since 2026-12-11** (Adafruit 5580; read 4 %, red icon, on a near-empty cell). Driver on `feat/battery-gauge`.
+Status: **working on hardware since 2026-12-11** (4 % shown with a red icon on a nearly empty battery; the high end and the charging icon are not yet confirmed). Final I2C cables (2× Adafruit 4528) ordered 2026-12-21, not yet fitted.
 
 ## Why
 
@@ -10,33 +10,43 @@ The MaTouch V3.1 charges the 1S 3.7 V LiPo on-board but exposes no state of char
 
 | Part | Role |
 |---|---|
-| **Adafruit MAX17048 breakout (#5580)** | Fuel gauge: 2× JST-PH battery pass-through, 2× STEMMA QT (JST SH 4-pin), pins VIN/GND/SCL/SDA/INT/QSTRT. Buy the genuine part: a Newfame clone never answered on I2C and was returned (2026-11-28). |
-| **2× 4-pin JST PH ↔ JST SH cable** (Adafruit: "STEMMA to STEMMA QT") | I2C: one cable PN532 ↔ gauge, one gauge ↔ MaTouch Mabee I2C port. The gauge's I2C sockets are STEMMA QT (JST SH). |
-| **JST-PH 2.0 2-pin plug leads ×2** (or a plug-to-plug cable), plus the power switch | Gauge BAT B → MaTouch battery socket. **Not ordered with the first batch.** The battery's own plug is PH 2.0 (clicks into the gauge, 2026-11-27). |
+| Adafruit #5580 MAX17048 breakout | Fuel gauge: 2× JST-PH battery pass-through, 2× STEMMA QT (JST SH, same as Qwiic), pins VIN/GND/SCL/SDA/INT/QSTRT. Replaced a Newfame clone that never answered at 0x36 (returned 2026-11-28). |
+| **Adafruit #4528 Grove ↔ JST SH cable, 100 mm, ×2** | PN532 → gauge, and gauge → MaTouch I2C port. SparkFun PRT-15109 is an equivalent. |
+| **JST-PH 2.0 2-pin plug leads ×2** (or a plug-to-plug cable), plus the power switch | Gauge BAT B → MaTouch battery socket. Adafruit #4714 PH jumper ordered 2026-11-28, to be cut in half for the switch lead. The battery's own plug is PH 2.0 (clicks into the gauge, 2026-11-27). |
+
+**Don't buy Adafruit #4424 (JST PH ↔ JST SH).** Its SH end fits the gauge, but its PH end does not fit the PN532 socket (tried 2026-12-21). JST PH and Grove (HY2.0) share a 2 mm pitch but have different housings.
 
 On arrival, check the chip marking reads **17048**, not 17043. The 17043 has no CRATE register, so it can't report a charge rate.
 
 ## Wiring
 
-I2C is a straight chain through the gauge, which passes the bus between its two STEMMA QT sockets (2026-12-11): **PN532 → gauge → MaTouch**. No splicing. The first build (2026-11-27) used a hand-made Y harness; it is no longer needed. The MaTouch has 1 Mabee I2C + 1 Mabee GPIO port (Makerfabs spec), so the second socket is GPIO and can't take the gauge.
+I2C is a chain, PN532 → gauge → MaTouch, using two Adafruit #4528 cables. The gauge's two STEMMA QT sockets are wired in parallel, so it passes the bus through and either socket works. The MaTouch has 1 Mabee I2C + 1 Mabee GPIO port (Makerfabs spec): use the **I2C** port, since the GPIO one takes the same plug.
 
 ```
 Battery ──PH 2.0──▶ gauge BAT A
 gauge BAT B ─PH pigtail─ red ─[SPST switch, both wires in series]─ red ─PH pigtail─▶ MaTouch battery socket
                          black ──────────────────────────────────── black
-                         ▲ STILL MISSING: 2× JST-PH 2.0 2-pin pigtails
 
-I2C chain: PN532 ──[JST PH ↔ JST SH]── gauge (STEMMA QT, pass-through) ──[JST PH ↔ JST SH]── MaTouch Mabee I2C port
-           (GPIO17 SDA / GPIO18 SCL)
+PN532 [Grove] ──4528── [JST SH] gauge [JST SH] ──4528── [Grove] MaTouch I2C port
 ```
 
+| Signal | #4528 wire | Old harness, Grove side | MaTouch |
+|---|---|---|---|
+| GND | black | black | GND |
+| 3.3 V | red | red | +3V3 |
+| SDA | blue | white | GPIO17 |
+| SCL | yellow | yellow | GPIO18 |
+
+- Fit the cables with the power off, and check each wire against the PN532 silkscreen before powering up.
+- Each run must be under 100 mm, with some slack.
+- **Until the #4528 cables are fitted:** the fallback is the hand-made Y harness of 2026-11-27 (Grove → MaTouch, Grove → PN532, Qwiic → gauge, all in parallel; Grove white spliced to Qwiic blue).
 - The panel switch is a plain 2-wire SPST (beeps only when ON). Its red/black wire colours mean nothing: both go in the battery **+** line. Never land its black on battery −.
 - The MaTouch has its own charge LED (green seen on USB with no battery attached; states not yet mapped).
 
 - The gauge stays on the battery side of the switch, so it keeps its state of charge (SoC) model while the device is off. The switch still stops charging when it is off; that is accepted.
 - Check that red lines up with **+** at every JST. Cheap LiPo leads don't follow one polarity convention.
 - When shortening battery leads, cut **one wire at a time**, stagger the splices, and heat-shrink each one.
-- Don't trust the kit's wire colours: match each wire to the silkscreen at both ends.
+- Don't trust wire colours: match each wire to the silkscreen at both ends.
 
 ## I2C bus after the change
 
