@@ -121,7 +121,7 @@ JSON with `beep_enabled`, WiFi SSID. Managed by `ConfigManager`.
 
 > **Board in use: V3.1** (confirmed from PCB front silkscreen, 2026-03-10). Version number is printed near the Makerfabs logo. V3.1 adds an onboard SPK connector for a small speaker. GPIO pin assignments for I2C, GPIO, and display are the same as V1.3/V2.0. Audio/backlight behaviour for V3.1 TBD — treat as V2.0 (`-DBOARD_MATOUCH_V2`) until confirmed.
 
-- **I2C bus:** GPIO17 (SDA) / GPIO18 (SCL) — shared between GT911 touch, PCF8563 RTC, Mabee I2C port, and PN532. No address conflicts: GT911=0x5D, PCF8563=0x51, PN532=0x24, MAX17048 fuel gauge=0x36 (optional). Wired as a chain through the gauge (2026-12-11): PN532 → JST PH↔SH cable → gauge (pass-through between its two STEMMA QT sockets) → JST PH↔SH cable → Mabee I2C port. With no gauge, the PN532 plugs straight into the Mabee port. The second Mabee port is GPIO, not I2C.
+- **I2C bus:** GPIO17 (SDA) / GPIO18 (SCL) — shared between GT911 touch, PCF8563 RTC, Mabee I2C port, and PN532. No address conflicts: GT911=0x5D, PCF8563=0x51, PN532=0x24, MAX17048 fuel gauge=0x36 (optional). Wired as a chain through the gauge: PN532 → Grove↔JST SH cable → gauge (pass-through between its two STEMMA QT sockets) → Grove↔JST SH cable → Mabee I2C port. The cables are 2× [Adafruit 4528](https://www.adafruit.com/product/4528) (ordered 2026-12-21; until fitted, the fallback is the Y harness), not the PH↔SH 4424, which does not fit the PN532. With no gauge, the PN532 plugs straight into the Mabee port. The second Mabee port is GPIO, not I2C.
 - **Mabee I2C port** (HY2.0-4P, Grove-compatible) — pinout confirmed from V3.1 PCB silkscreen:
   - Pin 1 (bottom): GND
   - Pin 2: +3V3

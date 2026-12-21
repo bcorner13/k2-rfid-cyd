@@ -11,7 +11,7 @@ The MaTouch V3.1 charges the 1S 3.7 V LiPo on-board but exposes no state of char
 | Part | Role |
 |---|---|
 | Adafruit #5580 MAX17048 breakout | Fuel gauge: 2× JST-PH battery pass-through, 2× STEMMA QT (JST SH, same as Qwiic), pins VIN/GND/SCL/SDA/INT/QSTRT. Replaced a Newfame clone that never answered at 0x36 (returned 2026-11-28). |
-| **Adafruit #4528 Grove ↔ JST SH cable, 100 mm, ×2** | PN532 → gauge, and gauge → MaTouch I2C port. SparkFun PRT-15109 is an equivalent. |
+| **[Adafruit #4528](https://www.adafruit.com/product/4528) Grove ↔ JST SH cable, 100 mm, ×2** (buy: <https://www.adafruit.com/product/4528>) | PN532 → gauge, and gauge → MaTouch I2C port. SparkFun PRT-15109 is an equivalent. |
 | **JST-PH 2.0 2-pin plug leads ×2** (or a plug-to-plug cable), plus the power switch | Gauge BAT B → MaTouch battery socket. Adafruit #4714 PH jumper ordered 2026-11-28, to be cut in half for the switch lead. The battery's own plug is PH 2.0 (clicks into the gauge, 2026-11-27). |
 
 **Don't buy Adafruit #4424 (JST PH ↔ JST SH).** Its SH end fits the gauge, but its PH end does not fit the PN532 socket (tried 2026-12-21). JST PH and Grove (HY2.0) share a 2 mm pitch but have different housings.
